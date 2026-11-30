@@ -55,6 +55,9 @@ def _load_real():
         if d["to"] > "2026-11-06":
             d["to"] = "2026-11-06"
             d["items"] = [it for it in d["items"] if it["date"] <= "2026-11-06"]
+        d.pop("doubts", None)
+        for it in d["items"]:
+            it.pop("doubt", None)
         rec["data"] = d
         out[k] = rec
     return out
