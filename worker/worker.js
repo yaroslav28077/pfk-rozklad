@@ -1057,34 +1057,41 @@ async function runScheduledDigests(env, nowMs = Date.now()) {
   const { iso: today, hour: h } = kyivParts(nowMs);
   const kind = h >= 6 && h < MORNING_UNTIL ? "morning" : h >= 17 && h < EVENING_UNTIL ? "evening" : null;
   if (!kind) return { skipped: "off-hours" };
+  const wd = dow(today);
+  if (kind === "evening" && wd === 6) return { skipped: "saturday-evening" };
+  if (kind === "morning" && wd === 0) return { skipped: "sunday-morning" };
+
+  const hourKey = kind === "morning" ? "mh" : "eh";
+  const candidateSlots = (kind === "morning" ? MORNING_HOURS : EVENING_HOURS).filter((s) => s <= h);
+  if (!candidateSlots.length) return { skipped: "no-due-slots" };
+
+  const states = await Promise.all(
+    candidateSlots.map((slot) => env.USERS.get("s:" + `${kind}:${today}:${slot}`, "json").catch(() => null))
+  );
+  const activeSlots = [];
+  for (let i = 0; i < candidateSlots.length; i++) {
+    const slot = candidateSlots[i];
+    const key = `${kind}:${today}:${slot}`;
+    const st = states[i];
+    const pendingIds = Array.isArray(st?.pending) ? st.pending.map(String) : [];
+    const retryIds = Array.isArray(st?.failed) ? st.failed.map(String) : [];
+    const tries = st ? (+st.tries || (pendingIds.length ? 0 : 1)) : 0;
+    if (st && !pendingIds.length && (!retryIds.length || tries >= SEND_TRIES)) continue;
+    activeSlots.push({ slot, key, st, pendingIds, retryIds, tries });
+  }
+  if (!activeSlots.length) return { skipped: "all-done" };
+
   const users = await listUsers(env);
   if (!users.length) return { users: 0 };
 
-  const hourKey = kind === "morning" ? "mh" : "eh";
-  const slots = [...new Set(users.map((u) => +u[hourKey] || DEFAULTS[hourKey]))].filter((s) => s <= h).sort((a, b) => a - b);
-  if (!slots.length) return { skipped: "no-due-slots" };
-
   const tomorrow = addDays(today, 1);
-  const nextMon = addDays(today, dow(today) === 0 ? 1 : 8 - dow(today));
+  const nextMon = addDays(today, wd === 0 ? 1 : 8 - wd);
   const budget = { left: MAX_SENDS_PER_TICK };
   let site = null;
   const out = {};
 
-  for (const slot of slots) {
+  for (const { slot, key, st, pendingIds, retryIds, tries } of activeSlots) {
     if (budget.left <= 0) break;
-    const key = `${kind}:${today}:${slot}`;
-    const st = await env.USERS.get("s:" + key, "json").catch(() => null);
-    const pendingIds = Array.isArray(st?.pending) ? st.pending.map(String) : [];
-    const retryIds = Array.isArray(st?.failed) ? st.failed.map(String) : [];
-    const tries = st ? (+st.tries || (pendingIds.length ? 0 : 1)) : 0;
-
-    if (st && !pendingIds.length && (!retryIds.length || tries >= SEND_TRIES)) continue;
-
-    if (!site) site = await loadSiteForCron(env);
-    const downTs = site.index?.source_down_since ? Date.parse(site.index.source_down_since) : NaN;
-    const staleNote = Number.isFinite(downTs)
-      ? `\n\n<i>⚠️ Сайт коледжу зараз недоступний (з ${kyivTime(downTs)}), це останній отриманий розклад.</i>`
-      : "";
 
     let slotUsers = users.filter((u) => (+u[hourKey] || DEFAULTS[hourKey]) === slot);
     let prevFailed = [];
@@ -1098,13 +1105,29 @@ async function runScheduledDigests(env, nowMs = Date.now()) {
     }
 
     const queue = [];
-    for (const u of slotUsers) {
-      const metaG = findTarget(site.index, u.g);
-      const g = metaG ? await site.getGroup(metaG.slug) : null;
-      const msg = buildDigestMessage(env, g, u, kind, today, tomorrow, nextMon, staleNote);
-      if (msg) queue.push({ u, text: msg[0], kb: msg[1] });
+    if (slotUsers.length) {
+      if (!site) site = await loadSiteForCron(env);
+      const downTs = site.index?.source_down_since ? Date.parse(site.index.source_down_since) : NaN;
+      const staleNote = Number.isFinite(downTs)
+        ? `\n\n<i>⚠️ Сайт коледжу зараз недоступний (з ${kyivTime(downTs)}), це останній отриманий розклад.</i>`
+        : "";
+      for (const u of slotUsers) {
+        const metaG = findTarget(site.index, u.g);
+        const g = metaG ? await site.getGroup(metaG.slug) : null;
+        const msg = buildDigestMessage(env, g, u, kind, today, tomorrow, nextMon, staleNote);
+        if (msg) queue.push({ u, text: msg[0], kb: msg[1] });
+      }
     }
-    if (!queue.length && !st) continue;
+    if (!queue.length && !st) {
+      await env.USERS.put("s:" + key, JSON.stringify({
+        failed: [],
+        tries: SEND_TRIES,
+        empty: true,
+        at: new Date(nowMs).toISOString(),
+        by: "worker",
+      }), { expirationTtl: 3 * 86400 });
+      continue;
+    }
 
     const batch = queue.slice(0, budget.left);
     const unstarted = queue.slice(budget.left);
@@ -1131,19 +1154,10 @@ async function runConsultReminders(env, nowMs = Date.now()) {
   const { iso: today, hour, minute } = kyivParts(nowMs);
   const wd = dow(today);
   if (wd < 1 || wd > 5) return { skipped: "weekend" };
-  const subKeys = [];
-  let cursor;
-  do {
-    const r = await env.USERS.list({ prefix: "cs:", cursor });
-    subKeys.push(...r.keys.map((k) => k.name));
-    cursor = r.list_complete ? null : r.cursor;
-  } while (cursor);
-  if (!subKeys.length) return { subs: 0 };
+  if (hour < 6 || hour > 20) return { skipped: "off-hours" };
 
   const bundle = await env.USERS.get("s:site:bundle", "json").catch(() => null);
-  const cons = bundle?.consultations?.items?.length
-    ? bundle.consultations
-    : await getJSON(env, "data/consultations.json").catch(() => null);
+  const cons = bundle ? (bundle.consultations || null) : await getJSON(env, "data/consultations.json").catch(() => null);
   const items = cons?.items || [];
   if (!items.length) return { skipped: "no-consult-data" };
 
@@ -1155,6 +1169,15 @@ async function runConsultReminders(env, nowMs = Date.now()) {
     if (diff >= 25 && diff <= 35) dueById.set(c.id, { c, diff });
   }
   if (!dueById.size) return { skipped: "no-due-slots" };
+
+  const subKeys = [];
+  let cursor;
+  do {
+    const r = await env.USERS.list({ prefix: "cs:", cursor });
+    subKeys.push(...r.keys.map((k) => k.name));
+    cursor = r.list_complete ? null : r.cursor;
+  } while (cursor);
+  if (!subKeys.length) return { subs: 0 };
 
   let sent = 0;
   for (const k of subKeys) {

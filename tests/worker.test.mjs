@@ -5,12 +5,12 @@ import { createHash } from "node:crypto";
 import worker from "../worker/worker.js";
 
 class KV {
-  constructor() { this.m = new Map(); }
+  constructor() { this.m = new Map(); this.listCalls = 0; }
   async get(k, type) { const v = this.m.get(k); if (!v) return null; return type === "json" ? JSON.parse(v.value) : v.value; }
   async put(k, value, opts = {}) { this.m.set(k, { value, metadata: opts.metadata, ttl: opts.expirationTtl }); }
   async delete(k) { this.m.delete(k); }
   async getWithMetadata(k) { const v = this.m.get(k); return { value: v?.value ?? null, metadata: v?.metadata ?? null }; }
-  async list({ prefix }) { return { keys: [...this.m].filter(([k]) => k.startsWith(prefix)).map(([name, v]) => ({ name, metadata: v.metadata })), list_complete: true }; }
+  async list({ prefix }) { this.listCalls++; return { keys: [...this.m].filter(([k]) => k.startsWith(prefix)).map(([name, v]) => ({ name, metadata: v.metadata })), list_complete: true }; }
 }
 
 const TOKEN = "123:TEST";
@@ -872,4 +872,77 @@ test("воркер: /stats доступно лише адміну і показ�
   await done;
   const tText = calls.find((c) => c.url.endsWith("/editMessageText")).body.text;
   assert.ok(tText.includes("Губанов А.Б. — <b>1</b>") && tText.includes("Групові чати (1)"));
+});
+
+test("cron воркера: економія KV list() на холостих запусках, уночі та у вихідні", async () => {
+  const env = mkEnv({ NO_DELAY: "1" });
+  const tue = "2026-12-01";
+  const wed = "2026-12-02";
+  await api(env, "/api/state/set", {
+    key: "site:bundle",
+    value: {
+      hash: "hk1",
+      updated: "2026-12-01T05:00:00+02:00",
+      index: INDEX,
+      consultations: {
+        items: [{ id: "t-kryshtal-iu-v:2:1410", teacher: "Кришталь Ю.В.", day: "Вівторок", day_num: 2, start: "14:10", end: "16:00", subjects: ["Теорія права"] }],
+      },
+      groups: {
+        "sob-11": {
+          group: "СОБ-11", course: 1, slug: "sob-11", changes: [],
+          days: {
+            [tue]: { items: [{ pair: 1, start: "08:00", end: "09:20", subject: "Теорія права" }] },
+            [wed]: { items: [{ pair: 1, start: "08:00", end: "09:20", subject: "Математика" }] },
+          },
+        },
+      },
+    },
+    ttl: 86400,
+  });
+  await env.USERS.put("u:1", "", { metadata: { g: "СОБ-11", m: 1, e: 1, mh: 6, eh: 18 } });
+  await env.USERS.put("cs:1", JSON.stringify(["t-kryshtal-iu-v:2:1410"]));
+
+  const run = (iso) => new Promise((res) => worker.scheduled({ scheduledTime: Date.parse(iso) }, env, { waitUntil: (p) => p.then(res) }));
+  calls = [];
+  env.USERS.listCalls = 0;
+
+  // Ніч, день поза вікнами дайджесту/консультацій та вихідні — 0 викликів KV.list()
+  for (const ts of [
+    "2026-12-01T00:00:00Z", // 02:00 Київ
+    "2026-12-01T01:30:00Z", // 03:30 Київ
+    "2026-12-01T09:30:00Z", // 11:30 Київ (поза 00..15 і без консультацій)
+    "2026-12-05T16:00:00Z", // субота 18:00 Київ
+    "2026-12-06T04:00:00Z", // неділя 06:00 Київ
+  ]) {
+    await run(ts);
+  }
+  assert.equal(env.USERS.listCalls, 0);
+
+  // Ранок 06:00 -> 1 listUsers(), а наступні 06:01 і 06:15 -> 0 нових list()
+  await run("2026-12-01T04:00:00Z");
+  assert.equal(env.USERS.listCalls, 1);
+  assert.equal(tgSends().length, 1);
+  await run("2026-12-01T04:01:00Z");
+  await run("2026-12-01T04:15:00Z");
+  assert.equal(env.USERS.listCalls, 1);
+
+  // Наздогін в 10:00 (слоти 7..9) -> 1 listUsers(), далі 10:05 і 12:00 -> 0 нових list()
+  await run("2026-12-01T08:00:00Z");
+  assert.equal(env.USERS.listCalls, 2);
+  await run("2026-12-01T08:05:00Z");
+  await run("2026-12-01T10:00:00Z");
+  assert.equal(env.USERS.listCalls, 2);
+
+  // Нагадування о 13:40 -> рівно 1 list("cs:")
+  await run("2026-12-01T11:40:00Z");
+  assert.equal(env.USERS.listCalls, 3);
+  assert.equal(tgSends().length, 2);
+
+  // Вечір 18:00 -> 1 listUsers(), а 18:01 і 18:15 -> 0 нових list()
+  await run("2026-12-01T16:00:00Z");
+  assert.equal(env.USERS.listCalls, 4);
+  assert.equal(tgSends().length, 3);
+  await run("2026-12-01T16:01:00Z");
+  await run("2026-12-01T16:15:00Z");
+  assert.equal(env.USERS.listCalls, 4);
 });
