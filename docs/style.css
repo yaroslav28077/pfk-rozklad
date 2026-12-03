@@ -149,6 +149,7 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
   transition: transform .16s var(--ease-out), background .16s var(--ease-out);
 }
 .icon-btn:hover { background: var(--primary-soft); }
+.icon-btn.active { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
 .icon-btn:active { transform: scale(.95); }
 
 /* банер */
@@ -384,6 +385,48 @@ html[data-theme="dark"] .chip.pr { background: #312B5B; color: #E2DCF9; }
 .link-row svg { color: var(--primary); }
 .link-row small { display: block; color: var(--muted); font-weight: 600; }
 .muted { color: var(--muted); font-size: .88rem; font-weight: 600; }
+
+/* пошук викладача зараз і гайд встановлення PWA */
+.where-room {
+  display: inline-flex; align-items: center; gap: 6px;
+  margin-top: 8px; padding: 6px 12px; border-radius: 10px;
+  background: var(--accent); color: var(--on-accent);
+  font-size: .95rem; font-weight: 800; font-variant-numeric: tabular-nums;
+}
+.hero.calm .where-room { background: var(--primary); color: var(--on-primary); }
+.where-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 12px; }
+.where-chip {
+  min-height: 44px; padding: 8px 13px; border-radius: 12px;
+  border: 1px solid var(--border); background: var(--card); color: var(--fg);
+  font: inherit; font-size: .86rem; font-weight: 700; cursor: pointer; box-shadow: var(--shadow);
+  transition: background .16s var(--ease-out), border-color .16s var(--ease-out), transform .14s var(--ease-out);
+}
+.where-chip:hover { background: var(--primary-soft); border-color: var(--primary); }
+.where-chip:active { transform: scale(.97); }
+.where-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.where-btn {
+  min-height: 44px; padding: 10px 14px; border-radius: 12px;
+  border: 1px solid var(--border); background: var(--card); color: var(--fg);
+  font: inherit; font-size: .88rem; font-weight: 800; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  box-shadow: var(--shadow); transition: background .16s var(--ease-out), transform .14s var(--ease-out);
+}
+.where-btn:hover { background: var(--primary-soft); }
+.where-btn:active { transform: scale(.97); }
+.where-btn.primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+.where-btn.primary:hover { opacity: .92; }
+
+.install-guide {
+  margin-top: 10px; padding: 14px; border-radius: var(--radius-sm);
+  background: var(--card); border: 1px solid var(--border); box-shadow: var(--shadow);
+}
+.install-badge {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 10px; border-radius: 99px; margin-bottom: 10px;
+  background: var(--ok-soft); color: var(--ok); font-size: .78rem; font-weight: 800;
+}
+.install-steps { margin: 8px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; font-size: .9rem; font-weight: 600; }
+.install-steps li::marker { font-weight: 800; color: var(--primary); }
 
 /* нижня навігація: фірмова тема коледжу без кислотності в темній темі */
 .tabbar {

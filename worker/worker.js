@@ -18,7 +18,7 @@ const norm = (s) => String(s || "").toUpperCase().replace(/[\s\-–'’ʼ]/g, ""
 const plural = (n) => (n % 10 === 1 && n % 100 !== 11 ? "пара" : n % 10 >= 2 && n % 10 <= 4 && !(n % 100 >= 12 && n % 100 <= 14) ? "пари" : "пар");
 // m/e/c/w — ранок/вечір/заміни/огляд тижня (1/0); mh/eh — година ранкової/вечірньої розсилки; s — беззвучно; sg — підгрупа (0 = усі)
 const DEFAULTS = { m: 1, e: 1, c: 1, w: 1, s: 0, sg: 0, mh: 6, eh: 18 };
-const MENU_VER = 2;
+const MENU_VER = 3;
 const MORNING_HOURS = [6, 7, 8, 9];
 const EVENING_HOURS = [17, 18, 19, 20, 21];
 const MORNING_UNTIL = 13;
@@ -33,8 +33,8 @@ const hh = (h) => String(h).padStart(2, "0") + ":00";
 const MENU = {
   keyboard: [
     [{ text: "📅 Сьогодні", style: "primary" }, { text: "➡️ Завтра", style: "primary" }],
-    [{ text: "🗓 Тиждень" }, { text: "🔄 Заміни" }],
-    [{ text: "📝 Відпрацювання" }, { text: "⚙️ Налаштування" }],
+    [{ text: "🗓 Тиждень" }, { text: "🔄 Заміни" }, { text: "📝 Відпрац." }],
+    [{ text: "🔎 Де викладач?" }, { text: "⚙️ Налаштування" }],
   ],
   resize_keyboard: true, is_persistent: true, input_field_placeholder: "Обери кнопку або напиши групу, прізвище чи предмет",
 };
@@ -75,6 +75,7 @@ const normTeacher = (s) => String(s || "")
   .replace(/\s+/g, " ")
   .replace(/\.+$/, "")
   .toLowerCase();
+const normTeacherKey = (s) => norm(normTeacher(s).replace(/[.,]/g, ""));
 const surnameOf = (nt) => nt.split(/\s+/)[0] || "";
 function myConsultSlots(items, site) {
   if (!items?.length) return [];
@@ -160,21 +161,81 @@ const findTeacher = (index, q) => {
   const s = String(q || "").trim();
   if (!s) return null;
   const ns = norm(s);
+  const nk = normTeacherKey(s);
   return allTeachers(index).find((t) =>
     t.slug === s.toLowerCase()
     || norm(t.name) === ns
-    || (t.aliases || []).some((a) => norm(a) === ns)
+    || (nk && normTeacherKey(t.name) === nk)
+    || (t.aliases || []).some((a) => norm(a) === ns || (nk && normTeacherKey(a) === nk))
   ) || null;
 };
 const findTarget = (index, q) => findGroup(index, q) || findTeacher(index, q);
-const searchTeachers = (index, q) => {
-  const nq = norm(q);
-  if (nq.length < 3) return [];
-  return allTeachers(index).filter((t) =>
-    norm(t.name).startsWith(nq) || norm(t.name).includes(nq)
-    || (t.aliases || []).some((a) => norm(a).startsWith(nq) || norm(a).includes(nq))
-  );
+const searchTeachers = (index, q, consItems = []) => {
+  const nk = normTeacherKey(q);
+  if (nk.length < 2) return [];
+  const fullBySlug = new Map();
+  for (const c of consItems || []) {
+    if (!c?.slug) continue;
+    const arr = fullBySlug.get(c.slug) || [];
+    if (c.full_name) arr.push(c.full_name);
+    for (const a of c.aliases || []) arr.push(a);
+    fullBySlug.set(c.slug, arr);
+  }
+  const scored = [];
+  for (const t of allTeachers(index)) {
+    const cands = [t.name, ...(t.aliases || []), ...(fullBySlug.get(t.slug) || [])];
+    let best = 99;
+    for (const cand of cands) {
+      const ck = normTeacherKey(cand);
+      const csur = norm(surnameOf(normTeacher(cand)));
+      if (!ck) continue;
+      if (ck === nk || (csur && csur === nk)) best = Math.min(best, 0);
+      else if (nk.length >= 3 && (ck.startsWith(nk) || (csur && csur.startsWith(nk)))) best = Math.min(best, 1);
+      else if (nk.length >= 3 && ck.includes(nk)) best = Math.min(best, 2);
+    }
+    if (best < 99) scored.push({ t, best });
+  }
+  scored.sort((a, b) => a.best - b.best || a.t.name.localeCompare(b.t.name, "uk"));
+  return scored.map((x) => x.t);
 };
+
+function groupTeachers(index, groupDoc) {
+  if (!groupDoc || groupDoc.kind === "teacher") return [];
+  const allT = allTeachers(index);
+  const byKey = new Map();
+  const bySur = new Map();
+  for (const t of allT) {
+    for (const nm of [t.name, ...(t.aliases || [])]) {
+      const k = normTeacherKey(nm);
+      if (k) byKey.set(k, t);
+      const sn = norm(surnameOf(normTeacher(nm)));
+      if (sn.length >= 3) {
+        if (!bySur.has(sn)) bySur.set(sn, new Set());
+        bySur.get(sn).add(t.slug);
+      }
+    }
+  }
+  const tBySlug = new Map(allT.map((t) => [t.slug, t]));
+  const found = new Map();
+  const collect = (includeCancelled) => {
+    for (const d of Object.values(groupDoc.days || {})) {
+      for (const it of d.items || []) {
+        if ((!includeCancelled && it.cancelled) || !it.teacher) continue;
+        const k = normTeacherKey(it.teacher);
+        let t = k ? byKey.get(k) : null;
+        if (!t) {
+          const sn = norm(surnameOf(normTeacher(it.teacher)));
+          const slugs = sn.length >= 3 ? bySur.get(sn) : null;
+          if (slugs?.size === 1) t = tBySlug.get([...slugs][0]);
+        }
+        if (t) found.set(t.slug, t);
+      }
+    }
+  };
+  collect(false);
+  if (!found.size) collect(true);
+  return [...found.values()].sort((a, b) => a.name.localeCompare(b.name, "uk"));
+}
 
 // підписники (KV)
 async function listUsers(env) {
@@ -263,12 +324,327 @@ function fmtChanges(g) {
 const helpText = (u, chatId, g) => [
   `Я бот розкладу <b>усіх груп і викладачів ПФК НЮУ</b> 👋`,
   u ? (g?.kind === "teacher" ? `🎓 Твій розклад: <b>${esc(g.teacher)}</b>` : `👥 Твоя група: <b>${esc(u.g)}</b>`) : "👥 Спершу обери групу (/group) або викладача (/teacher)",
-  `<b>Кнопки внизу</b>\n📅 Сьогодні · ➡️ Завтра · 🗓 Тиждень · 📝 Відпрацювання · 🔄 Заміни`,
+  `<b>Кнопки внизу</b>\n📅 Сьогодні · ➡️ Завтра · 🗓 Тиждень · 🔄 Заміни · 📝 Відпрац. · 🔎 Де викладач? (/find)`,
   `<b>Сам пишу</b>\n🌅 зранку — пари на сьогодні\n🌆 увечері — пари на завтра\n🗓 у неділю — огляд тижня\n🔔 одразу — нові заміни й графік відпрацювань\n⏰ за 30 хв — нагадування на обрані консультації`,
   `Час, підгрупу й беззвучний режим — у ⚙️ <b>Налаштуваннях</b>.`,
   `Працюю і в груповому чаті: додай мене в чат і надішли /group.`,
   `<code>${chatId}</code>`,
 ].join("\n\n");
+
+const kyivHM = (ms = Date.now()) => {
+  const p = kyivParts(ms);
+  return `${String(p.hour).padStart(2, "0")}:${String(p.minute).padStart(2, "0")}`;
+};
+
+const groupRoomMap = (index) => {
+  const m = new Map();
+  for (const g of allGroups(index)) {
+    if (g.room) m.set(norm(g.name), String(g.room).trim());
+  }
+  return m;
+};
+
+const formatRoom = (r) => {
+  const s = String(r || "").trim();
+  if (!s) return "";
+  return /^\d+(?:\s*,\s*\d+)*$/.test(s) ? `ауд. ${s}` : s;
+};
+
+function resolveRoom(it, index, roomMap = null) {
+  if (!it) return "ауд. не вказано";
+  if (it.online) return "дистанційно";
+  const rawRoom = String(it.room || "").trim();
+  if (rawRoom && rawRoom.toLowerCase() !== "потік") return formatRoom(rawRoom);
+  const map = roomMap || groupRoomMap(index);
+  const groups = it.groups?.length ? it.groups : (it.group_label ? [it.group_label] : []);
+  const rooms = [...new Set(groups.map((gn) => map.get(norm(gn))).filter(Boolean))];
+  if (rooms.length) return formatRoom(rooms.join(", "));
+  return "ауд. не вказано";
+}
+
+function itemTimes(it, index) {
+  const pairBell = index?.bells?.[String(it.pair)];
+  const start = it.start || pairBell?.[0] || "";
+  const end = it.end || pairBell?.[1] || "";
+  return { start, end, startMin: start ? toMin(start) : 0, endMin: end ? toMin(end) : 0 };
+}
+
+function fmtDurMin(mins) {
+  const mTotal = Math.max(1, Math.round(mins));
+  const h = Math.floor(mTotal / 60), m = mTotal % 60;
+  if (!h) return `${m} хв`;
+  return m ? `${h} год ${m} хв` : `${h} год`;
+}
+
+function teacherConsultSlots(consItems, teacherDoc) {
+  if (!consItems?.length || !teacherDoc) return [];
+  const tKeys = new Set([teacherDoc.teacher, teacherDoc.group, ...(teacherDoc.aliases || [])].map(normTeacherKey).filter(Boolean));
+  return consItems.filter((c) => {
+    if (c.slug && teacherDoc.slug && c.slug === teacherDoc.slug) return true;
+    return [c.teacher, ...(c.aliases || [])].map(normTeacherKey).some((k) => tKeys.has(k));
+  });
+}
+
+function nearestConsult(slots, todayWd, curMin) {
+  if (!slots?.length) return null;
+  const todayLater = slots.filter((c) => c.day_num === todayWd && toMin(c.start) > curMin).sort((a, b) => toMin(a.start) - toMin(b.start));
+  if (todayLater.length) return { slot: todayLater[0], offset: 0 };
+  for (let off = 1; off <= 7; off++) {
+    const wd = (todayWd + off) % 7;
+    const daySlots = slots.filter((c) => c.day_num === wd).sort((a, b) => toMin(a.start) - toMin(b.start));
+    if (daySlots.length) return { slot: daySlots[0], offset: off };
+  }
+  return null;
+}
+
+function locateTeacher(index, teacherDoc, consItems = [], nowMs = Date.now()) {
+  const { iso: todayIso, hour, minute } = kyivParts(nowMs);
+  const curMin = hour * 60 + minute;
+  const todayWd = dow(todayIso);
+  const todayDay = teacherDoc.days?.[todayIso] || null;
+  const withTimes = (it) => {
+    const tm = itemTimes(it, index);
+    return { ...it, _start: tm.start, _end: tm.end, _startMin: tm.startMin, _endMin: tm.endMin };
+  };
+  const todayItems = (todayDay?.items || []).map(withTimes).sort((a, b) => a._startMin - b._startMin || a.pair - b.pair);
+  const liveToday = todayItems.filter((it) => !it.cancelled);
+  const cancelledToday = todayItems.filter((it) => it.cancelled);
+  const currentLessons = liveToday.filter((it) => it._start && it._end && it._startMin <= curMin && curMin < it._endMin);
+  const cancelledNow = cancelledToday.find((it) => it._start && it._end && it._startMin <= curMin && curMin < it._endMin) || null;
+  const prevLesson = [...liveToday].reverse().find((it) => it._end && it._endMin <= curMin) || null;
+  const nextLessonToday = liveToday.find((it) => it._start && it._startMin > curMin) || null;
+
+  const cSlots = teacherConsultSlots(consItems, teacherDoc);
+  const todayConsults = cSlots.filter((c) => c.day_num === todayWd).sort((a, b) => toMin(a.start) - toMin(b.start));
+  const currentConsult = todayConsults.find((c) => toMin(c.start) <= curMin && curMin < toMin(c.end)) || null;
+  const nextConsultToday = todayConsults.find((c) => toMin(c.start) > curMin) || null;
+
+  let nextFutureLesson = null;
+  for (const iso of Object.keys(teacherDoc.days || {}).sort()) {
+    if (iso <= todayIso) continue;
+    const futureItems = (teacherDoc.days[iso]?.items || []).filter((it) => !it.cancelled).map(withTimes)
+      .sort((a, b) => a._startMin - b._startMin || a.pair - b.pair);
+    if (futureItems.length) {
+      nextFutureLesson = { iso, item: futureItems[0] };
+      break;
+    }
+  }
+  const nextConsult = nearestConsult(cSlots, todayWd, curMin);
+
+  let state = "empty";
+  let reason = "";
+  if (currentLessons.length) {
+    state = "lesson";
+  } else if (currentConsult) {
+    state = "consult";
+  } else if (todayDay && (nextLessonToday || nextConsultToday)) {
+    state = "break";
+    if (cancelledNow) reason = "cancelled_window";
+    else if (!nextLessonToday && nextConsultToday) reason = "before_consult";
+    else if (!prevLesson && nextLessonToday) reason = "before";
+    else if (prevLesson && nextLessonToday) {
+      const gap = nextLessonToday._startMin - prevLesson._endMin;
+      reason = nextLessonToday.pair - prevLesson.pair <= 1 && gap <= 35 ? "break" : "window";
+    }
+  } else if ([0, 6].includes(todayWd) && !todayItems.length) {
+    state = "weekend";
+  } else if (!todayDay) {
+    state = "unpublished";
+  } else if (liveToday.length) {
+    state = "done";
+  } else if (cancelledToday.length) {
+    state = "cancelled_day";
+  }
+
+  return {
+    todayIso, todayWd, curMin, todayDay, todayItems, liveToday, cancelledToday,
+    currentLessons, cancelledNow, prevLesson, nextLessonToday,
+    todayConsults, currentConsult, nextConsultToday, nextFutureLesson, nextConsult,
+    state, reason,
+  };
+}
+
+function fmtWhereTeacher(index, teacherDoc, consItems = [], nowMs = Date.now()) {
+  const loc = locateTeacher(index, teacherDoc, consItems, nowMs);
+  const roomMap = groupRoomMap(index);
+  const name = teacherDoc.teacher || teacherDoc.group;
+  const lines = [
+    `🔎 <b>Де зараз ${esc(name)}</b>`,
+    `🕒 ${DAYS[loc.todayWd]}, ${ddmm(loc.todayIso)} · ${kyivHM(nowMs)}`,
+    "",
+  ];
+
+  const fmtLessonSummary = (it) => {
+    const rm = resolveRoom(it, index, roomMap);
+    const subj = ((it.type || "") + " " + it.subject).trim();
+    const grp = it.group_label ? `👥 ${esc(it.group_label)}` : "";
+    return `📍 <b>${esc(rm)}</b>\n${grp ? grp + " · " : ""}<b>${esc(subj)}</b>${it.changed ? " 🔄 <i>(заміна)</i>" : ""}`;
+  };
+
+  if (loc.state === "lesson") {
+    for (const cur of loc.currentLessons) {
+      const left = cur._endMin - loc.curMin;
+      lines.push(`🟢 <b>Зараз іде ${cur.pair} пара</b> (${esc(cur._start)}–${esc(cur._end)}, ще ${fmtDurMin(left)})`);
+      lines.push(fmtLessonSummary(cur));
+    }
+    if (loc.nextLessonToday) {
+      const nx = loc.nextLessonToday;
+      lines.push(`\n⏭ <b>Далі о ${esc(nx._start)}:</b> ${esc(resolveRoom(nx, index, roomMap))} · ${esc(nx.group_label || "—")} · ${esc(nx.subject)}${nx.changed ? " 🔄" : ""}`);
+    } else if (loc.nextConsultToday) {
+      const nc = loc.nextConsultToday;
+      lines.push(`\n⏭ <b>Далі відпрацювання:</b> ${esc(nc.start)}–${esc(nc.end)} <i>(ауд. уточнюйте у викладача)</i>`);
+    }
+  } else if (loc.state === "consult") {
+    const c = loc.currentConsult;
+    const left = toMin(c.end) - loc.curMin;
+    lines.push(`🟡 <b>Зараз відпрацювання / консультація</b> (${esc(c.start)}–${esc(c.end)}, ще ${fmtDurMin(left)})`);
+    lines.push(`📍 <i>Аудиторію уточнюйте у викладача</i>`);
+    if (c.subjects?.length) lines.push(`📚 ${esc(c.subjects.join("; "))}`);
+    if (loc.nextLessonToday) {
+      const nx = loc.nextLessonToday;
+      lines.push(`\n⏭ <b>Далі о ${esc(nx._start)}:</b> ${esc(resolveRoom(nx, index, roomMap))} · ${esc(nx.group_label || "—")} · ${esc(nx.subject)}${nx.changed ? " 🔄" : ""}`);
+    }
+  } else if (loc.state === "break") {
+    const titleByReason = {
+      cancelled_window: `⚪️ <b>Зараз вікно</b> (${esc(loc.cancelledNow?.cancel_note || "пару скасовано")})`,
+      before: `⏳ <b>Пари сьогодні ще не почались</b>`,
+      break: `☕ <b>Зараз перерва</b>`,
+      window: `🪟 <b>Зараз вікно між парами</b>`,
+      before_consult: `⏳ <b>Пари завершились, попереду відпрацювання</b>`,
+    };
+    lines.push(titleByReason[loc.reason] || `☕ <b>Зараз перерва / вікно</b>`);
+    if (loc.nextLessonToday) {
+      const nx = loc.nextLessonToday;
+      const wait = nx._startMin - loc.curMin;
+      lines.push(`⏭ <b>Наступна: ${nx.pair} пара</b> через ${fmtDurMin(wait)} (${esc(nx._start)}–${esc(nx._end)})`);
+      lines.push(fmtLessonSummary(nx));
+    } else if (loc.nextConsultToday) {
+      const nc = loc.nextConsultToday;
+      const wait = toMin(nc.start) - loc.curMin;
+      lines.push(`📝 <b>Консультація сьогодні</b> через ${fmtDurMin(wait)} (${esc(nc.start)}–${esc(nc.end)})`);
+      if (nc.subjects?.length) lines.push(`📚 ${esc(nc.subjects.join("; "))}`);
+      lines.push(`<i>Аудиторію уточнюйте у викладача</i>`);
+    }
+  } else {
+    const idleTitle = {
+      weekend: `😴 <b>Сьогодні вихідний</b>`,
+      done: `🏁 <b>Сьогодні пари вже завершились</b>`,
+      cancelled_day: `⚪️ <b>Сьогоднішні пари скасовано</b>`,
+      unpublished: `⚠️ <b>Розклад на сьогодні ще не опубліковано</b>`,
+      empty: `📭 <b>Сьогодні пар немає</b>`,
+    }[loc.state];
+    lines.push(idleTitle);
+    if (loc.nextFutureLesson) {
+      const { iso, item } = loc.nextFutureLesson;
+      const dLabel = iso === addDays(loc.todayIso, 1) ? "Завтра" : DAYS[dow(iso)];
+      lines.push(`⏭ <b>Найближча пара:</b> ${dLabel}, ${ddmm(iso)} о ${esc(item._start)}–${esc(item._end)} (${item.pair} п.)`);
+      lines.push(`📍 <b>${esc(resolveRoom(item, index, roomMap))}</b> · ${item.group_label ? `👥 ${esc(item.group_label)} · ` : ""}${esc(item.subject)}${item.changed ? " 🔄" : ""}`);
+    } else {
+      lines.push(`<i>У найближчому опублікованому розкладі пар не знайдено.</i>`);
+    }
+    if (loc.nextConsult) {
+      const { slot, offset } = loc.nextConsult;
+      const dayLbl = offset === 0 ? "Сьогодні" : offset === 1 ? "Завтра" : slot.day;
+      lines.push(`📝 <b>Найближче відпрацювання:</b> ${esc(dayLbl)}, ${esc(slot.start)}–${esc(slot.end)}`);
+    }
+  }
+
+  if (loc.todayItems.length || loc.todayConsults.length) {
+    lines.push("", `🗺 <b>Маршрут на сьогодні</b>`);
+    for (const it of loc.todayItems) {
+      if (it.cancelled) {
+        const grp = it.group_label ? ` (${esc(it.group_label)})` : "";
+        lines.push(`• ${it.pair} п. · ${esc(it._start)}–${esc(it._end)} · <s>${esc(it.subject)}${grp}</s> — <i>${esc(it.cancel_note || "скасовано")}</i>`);
+      } else {
+        const isNow = it._startMin <= loc.curMin && loc.curMin < it._endMin;
+        const isDone = loc.curMin >= it._endMin;
+        const mark = isNow ? "🟢" : isDone ? "✓" : "•";
+        const rm = resolveRoom(it, index, roomMap);
+        lines.push(`${mark} ${it.pair} п. · ${esc(it._start)}–${esc(it._end)} · <b>${esc(rm)}</b> · ${esc(it.group_label || "—")} · ${esc(it.subject)}${it.changed ? " 🔄" : ""}`);
+      }
+    }
+    for (const c of loc.todayConsults) {
+      const cNow = toMin(c.start) <= loc.curMin && loc.curMin < toMin(c.end);
+      const subjs = c.subjects?.length ? ` · ${esc(c.subjects.join("; "))}` : "";
+      lines.push(`${cNow ? "🟡" : "📝"} Консультація · ${esc(c.start)}–${esc(c.end)}${subjs} <i>(ауд. уточнюйте)</i>`);
+    }
+  }
+  return lines.join("\n");
+}
+
+const whereSiteLink = (env, tDoc) => (env.SITE_URL.endsWith("/") ? env.SITE_URL : env.SITE_URL + "/") + `?find=${encodeURIComponent(tDoc.slug)}#where`;
+
+function whereTeacherKb(env, tDoc, nowMs = Date.now()) {
+  const today = kyivISO(new Date(nowMs));
+  return {
+    inline_keyboard: [
+      [{ text: "🔄 Оновити", callback_data: "wh:" + tDoc.slug }, { text: "🗓 Весь тиждень викладача", callback_data: `whw:${tDoc.slug}:${mondayOf(today)}` }],
+      [{ text: "🔎 Інший викладач", callback_data: "wh:menu" }, { text: "🌐 На сайті", url: whereSiteLink(env, tDoc) }],
+    ],
+  };
+}
+
+function whereWeekView(env, tDoc, monday) {
+  const mon = monday || mondayOf(kyivISO());
+  return [
+    fmtWeek(tDoc, mon, 0),
+    {
+      inline_keyboard: [
+        [{ text: "◀️ Попередній", callback_data: `whw:${tDoc.slug}:${addDays(mon, -7)}` }, { text: "Наступний ▶️", callback_data: `whw:${tDoc.slug}:${addDays(mon, 7)}` }],
+        [{ text: "🔎 Де зараз?", callback_data: "wh:" + tDoc.slug }, { text: "🔎 Інший викладач", callback_data: "wh:menu" }],
+        [{ text: "🌐 Сайт", url: siteLink(env, tDoc) }],
+      ],
+    },
+  ];
+}
+
+function whereTeachersKb(index, page = 0) {
+  const list = allTeachers(index);
+  const per = 14;
+  const pages = Math.max(1, Math.ceil(list.length / per));
+  const p = Math.max(0, Math.min(page, pages - 1));
+  const slice = list.slice(p * per, (p + 1) * per);
+  const rows = [];
+  for (let i = 0; i < slice.length; i += 2) {
+    rows.push(slice.slice(i, i + 2).map((t) => ({ text: t.name, callback_data: "wh:" + t.slug })));
+  }
+  if (pages > 1) {
+    rows.push([
+      { text: p > 0 ? "◀️ Назад" : "·", callback_data: `whp:${Math.max(0, p - 1)}` },
+      { text: `${p + 1}/${pages}`, callback_data: `whp:${p}` },
+      { text: p + 1 < pages ? "Далі ▶️" : "·", callback_data: `whp:${Math.min(pages - 1, p + 1)}` },
+    ]);
+  }
+  return { inline_keyboard: rows };
+}
+
+function whereMenuView(index, userGroupDoc) {
+  const myT = groupTeachers(index, userGroupDoc);
+  if (myT.length) {
+    const rows = [];
+    for (let i = 0; i < myT.length; i += 2) {
+      rows.push(myT.slice(i, i + 2).map((t) => ({ text: t.name, callback_data: "wh:" + t.slug })));
+    }
+    rows.push([{ text: "📋 Усі викладачі", callback_data: "whp:0" }]);
+    return [
+      `🔎 <b>Де знайти викладача?</b>\nВикладачі групи <b>${esc(userGroupDoc.group)}</b> — обери кнопкою або напиши будь-яке прізвище в чат (напр. <code>Губанов</code> або <code>/find Крайсвітня</code>).`,
+      { inline_keyboard: rows },
+    ];
+  }
+  return [
+    `🔎 <b>Де знайти викладача?</b>\nОбери викладача зі списку або просто напиши прізвище в чат (напр. <code>Губанов</code> або <code>/find Крайсвітня</code>) 👇`,
+    whereTeachersKb(index, 0),
+  ];
+}
+
+function extractFindQuery(text) {
+  const s = String(text || "").trim();
+  if (/^\/\S+/.test(s)) return s.replace(/^\/\S+\s*/, "").trim();
+  if (/де\s+викладач|знайти\s+викладач/i.test(s)) {
+    return s.replace(/^.*?(?:де|знайти)\s+викладач[а-яіїєґ]*\??\s*/i, "").trim();
+  }
+  return s.replace(/^(?:де|знайти)\s+(?:зараз\s+)?/i, "").trim();
+}
 
 async function getConsultSubs(env, chatId) {
   const v = await env.USERS.get("cs:" + chatId, "json").catch(() => null);
@@ -482,6 +858,7 @@ function keyFromText(t) {
   t = t.toLowerCase().replace(/@\w+/, "").trim();
   if (t.startsWith("/start")) return "start";
   if (t.startsWith("/help") || t.includes("допомог")) return "help";
+  if (t.startsWith("/find") || t.startsWith("/where") || t.includes("де викладач") || t.includes("знайти викладач") || /^(?:де|знайти)\s+(?:зараз\s+)?\S{2,}/i.test(t)) return "find";
   if (t.startsWith("/teacher") || t.startsWith("/vykladach") || t.includes("викладач")) return "teacher";
   if (t.startsWith("/group") || t.startsWith("/grupa") || t === "група" || t.includes("змінити групу")) return "group";
   if (t.startsWith("/settings") || t.includes("налаштув")) return "settings";
@@ -660,7 +1037,7 @@ async function ensureMenu(env, chatId, user) {
   if (!(chatId > 0) || !user || (user.mv || 0) >= MENU_VER) return;
   user.mv = MENU_VER;
   await saveUser(env, chatId, user);
-  await send(env, chatId, "✨ Оновлено меню внизу — додано кнопку <b>«📝 Відпрацювання»</b>.", MENU, true);
+  await send(env, chatId, "✨ Оновлено меню внизу — додано кнопку <b>«🔎 Де викладач?»</b>.", MENU, true);
 }
 
 async function showSettings(env, chatId, site, user, msg) {
@@ -783,6 +1160,42 @@ async function onUpdate(env, upd) {
       await ensureMenu(env, chatId, user);
       return;
     }
+    if (d === "wh:menu") {
+      await tg(env, "answerCallbackQuery", { callback_query_id: cb.id });
+      const g = await groupData(user).catch(() => null);
+      const [wt, wkb] = whereMenuView(index, g);
+      await edit(env, cb.message, wt, wkb);
+      await ensureMenu(env, chatId, user);
+      return;
+    }
+    if (d.startsWith("whp:")) {
+      await tg(env, "answerCallbackQuery", { callback_query_id: cb.id });
+      const page = +d.slice(4) || 0;
+      await edit(env, cb.message, "🔎 <b>Усі викладачі</b> — обери або напиши прізвище в чат 👇", whereTeachersKb(index, page));
+      await ensureMenu(env, chatId, user);
+      return;
+    }
+    if (d.startsWith("whw:")) {
+      await tg(env, "answerCallbackQuery", { callback_query_id: cb.id });
+      const [, slug, mon] = d.split(":");
+      const tMeta = findTeacher(index, slug);
+      const tDoc = tMeta ? await groupJSON(env, site, tMeta.slug).catch(() => null) : null;
+      if (!tDoc) return edit(env, cb.message, "⚠️ Не вдалося знайти розклад викладача.", whereTeachersKb(index, 0));
+      const [wt, wkb] = whereWeekView(env, tDoc, mon);
+      await edit(env, cb.message, wt, wkb);
+      await ensureMenu(env, chatId, user);
+      return;
+    }
+    if (d.startsWith("wh:")) {
+      const slug = d.slice(3);
+      await tg(env, "answerCallbackQuery", { callback_query_id: cb.id, text: "Оновлено" });
+      const tMeta = findTeacher(index, slug);
+      const [tDoc, cons] = await Promise.all([tMeta ? groupJSON(env, site, tMeta.slug).catch(() => null) : null, loadConsultations(env, site)]);
+      if (!tDoc) return edit(env, cb.message, "⚠️ Не вдалося завантажити дані викладача.", whereTeachersKb(index, 0));
+      await edit(env, cb.message, fmtWhereTeacher(index, tDoc, cons.items || []), whereTeacherKb(env, tDoc));
+      await ensureMenu(env, chatId, user);
+      return;
+    }
     tg(env, "answerCallbackQuery", { callback_query_id: cb.id });
     if (d === "courses") return edit(env, cb.message, "Обери свій курс або режим викладача 👇", coursesKb(index));
     if (d.startsWith("teachers:")) {
@@ -850,6 +1263,35 @@ async function onUpdate(env, upd) {
     const [stText, stKb] = statsView(site, users, csCount, hb, "main");
     return send(env, chatId, stText, stKb);
   }
+  if (key === "find") {
+    const q = extractFindQuery(text).replace(/[?!]+$/g, "").trim();
+    if (!q) {
+      const g = await groupData(user).catch(() => null);
+      const [wt, wkb] = whereMenuView(index, g);
+      await send(env, chatId, wt, wkb);
+      return ensureMenu(env, chatId, user);
+    }
+    const cons = await loadConsultations(env, site);
+    const exact = findTeacher(index, q);
+    const matches = exact ? [exact] : searchTeachers(index, q, cons.items || []);
+    if (matches.length === 1) {
+      const tDoc = await groupJSON(env, site, matches[0].slug);
+      await send(env, chatId, fmtWhereTeacher(index, tDoc, cons.items || []), whereTeacherKb(env, tDoc));
+      return ensureMenu(env, chatId, user);
+    }
+    if (matches.length > 1) {
+      const shown = matches.slice(0, 8);
+      const extraNote = matches.length > 8 ? `\n<i>Показано перші 8 з ${matches.length} — уточни прізвище або ініціали.</i>` : "";
+      await send(env, chatId, `🔎 Знайшов кількох викладачів за запитом «${esc(q)}» — обери потрібного 👇${extraNote}`, {
+        inline_keyboard: [...shown.map((m) => [{ text: m.name, callback_data: "wh:" + m.slug }]), [{ text: "📋 Усі викладачі", callback_data: "whp:0" }]],
+      });
+      return ensureMenu(env, chatId, user);
+    }
+    const g = await groupData(user).catch(() => null);
+    const [, wkb] = whereMenuView(index, g);
+    await send(env, chatId, `🤔 Викладача за запитом «${esc(q)}» не знайдено.\nПеревір прізвище або обери зі списку 👇`, wkb);
+    return ensureMenu(env, chatId, user);
+  }
   if (key === "consult") {
     const cq = text.replace(/^\/\S+\s*/, "").trim();
     const isCmdQuery = text.startsWith("/consult") && cq.length >= 2;
@@ -866,20 +1308,38 @@ async function onUpdate(env, upd) {
     return ensureMenu(env, chatId, user);
   }
   // просто написали назву групи («соб-11») або прізвище викладача («Губанов»)
-  if (findGroup(index, text) || findTeacher(index, text)) return chooseGroup(env, chatId, site, user, text);
-  const tMatches = searchTeachers(index, text);
-  if (tMatches.length === 1) return chooseGroup(env, chatId, site, user, tMatches[0].slug);
+  if (findGroup(index, text)) return chooseGroup(env, chatId, site, user, text);
+  const isStudentUser = !!(user && !String(user.g || "").startsWith("t-"));
+  const exactT = findTeacher(index, text);
+  if (exactT) {
+    if (isStudentUser) {
+      const [tDoc, cons] = await Promise.all([groupJSON(env, site, exactT.slug), loadConsultations(env, site)]);
+      await send(env, chatId, fmtWhereTeacher(index, tDoc, cons.items || []), whereTeacherKb(env, tDoc));
+      return ensureMenu(env, chatId, user);
+    }
+    return chooseGroup(env, chatId, site, user, exactT.slug);
+  }
+  const consForSearch = norm(text).length >= 2 ? await loadConsultations(env, site) : { items: [] };
+  const tMatches = searchTeachers(index, text, consForSearch.items || []);
+  if (tMatches.length === 1) {
+    if (isStudentUser) {
+      const tDoc = await groupJSON(env, site, tMatches[0].slug);
+      await send(env, chatId, fmtWhereTeacher(index, tDoc, consForSearch.items || []), whereTeacherKb(env, tDoc));
+      return ensureMenu(env, chatId, user);
+    }
+    return chooseGroup(env, chatId, site, user, tMatches[0].slug);
+  }
   if (tMatches.length > 1 && tMatches.length <= 8) {
-    return send(env, chatId, "🎓 Знайшов кількох викладачів — обери потрібного 👇", {
-      inline_keyboard: tMatches.map((m) => [{ text: m.name, callback_data: "g:" + m.slug }]),
+    const prefix = isStudentUser ? "wh:" : "g:";
+    return send(env, chatId, isStudentUser ? "🔎 Знайшов кількох викладачів — обери, кого шукаємо 👇" : "🎓 Знайшов кількох викладачів — обери потрібного 👇", {
+      inline_keyboard: tMatches.map((m) => [{ text: m.name, callback_data: prefix + m.slug }]),
     });
   }
   if (norm(text).length >= 3) {
-    const cons = await loadConsultations(env, site);
-    if (searchConsultItems(cons.items || [], text).length) {
+    if (searchConsultItems(consForSearch.items || [], text).length) {
       await ensureMenu(env, chatId, user);
       const [g, subs] = await Promise.all([groupData(user).catch(() => null), getConsultSubs(env, chatId)]);
-      const [ct, ckb] = consultView(env, g, cons, "q", subs, text);
+      const [ct, ckb] = consultView(env, g, consForSearch, "q", subs, text);
       return send(env, chatId, ct, ckb);
     }
   }

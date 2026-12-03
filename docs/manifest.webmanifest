@@ -17,6 +17,7 @@
   ],
   "shortcuts": [
     { "name": "Завтра", "url": "./#tomorrow" },
+    { "name": "Де викладач?", "url": "./#where" },
     { "name": "Відпрацювання", "url": "./#consult" },
     { "name": "Заміни", "url": "./#changes" }
   ]

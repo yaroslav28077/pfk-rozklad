@@ -647,9 +647,10 @@ test("воркер: автооновлення MENU для давніх підп
   const sends = tgSends();
   assert.equal(sends.length, 2);
   assert.ok(JSON.stringify(sends[0].body.reply_markup).includes('"co:today"'));
-  assert.ok(JSON.stringify(sends[1].body.reply_markup).includes("📝 Відпрацювання"));
+  assert.ok(JSON.stringify(sends[1].body.reply_markup).includes("🔎 Де викладач?"));
+  assert.ok(JSON.stringify(sends[1].body.reply_markup).includes("📝 Відпрац."));
   assert.equal(sends[1].body.disable_notification, true);
-  assert.equal((await env.USERS.getWithMetadata("u:55")).metadata.mv, 2);
+  assert.equal((await env.USERS.getWithMetadata("u:55")).metadata.mv, 3);
 
   // 2) Наступний запит /today вже НЕ спамить оновленням меню
   calls = [];
@@ -945,4 +946,272 @@ test("cron воркера: економія KV list() на холостих за
   await run("2026-12-01T16:01:00Z");
   await run("2026-12-01T16:15:00Z");
   assert.equal(env.USERS.listCalls, 4);
+});
+
+
+test("воркер: «Де знайти викладача» — пара зараз, fallback ауд., перерва/вікно, заміна/скасування, консультація, після пар, пошук і 0 KV.list", async () => {
+  const env = mkEnv();
+  const idx = {
+    hash: "hw1",
+    updated: "2026-12-03T07:00:00+02:00",
+    bells: { 1: ["08:00", "09:20"], 2: ["09:30", "10:50"], 3: ["11:00", "12:15"], 4: ["12:45", "14:00"], 5: ["14:10", "15:30"] },
+    courses: {
+      1: [
+        { name: "ПД-11", slug: "pd-11", room: "301" },
+        { name: "СОБ-11", slug: "sob-11", room: "202" },
+      ],
+      2: [
+        { name: "ПД-21", slug: "pd-21", room: "" },
+      ],
+    },
+    teachers: [
+      { name: "Губанов А.Б.", slug: "t-hubanov-a-b", courses: [1, 2], subjects: ["Інформатика"] },
+      { name: "Гнедик Ю.О.", aliases: ["Стешенко Ю.О."], slug: "t-hnedyk-iu-o", courses: [1], subjects: ["Всесвітня історія"] },
+      { name: "Іванов А.А.", slug: "t-ivanov-a-a", courses: [1], subjects: ["Право"] },
+      { name: "Іванова Б.Б.", slug: "t-ivanova-b-b", courses: [1], subjects: ["Історія"] },
+    ],
+  };
+  const cons = {
+    updated: "2026-12-03T07:00",
+    sources: [],
+    items: [
+      { id: "t-hubanov-a-b:4:1410", teacher: "Губанов А.Б.", full_name: "Губанов Андрій Богданович", slug: "t-hubanov-a-b", day: "Четвер", day_num: 4, start: "14:10", end: "15:00", subjects: ["Інформатика", "Комп'ютерні технології"] },
+      { id: "t-hnedyk-iu-o:2:1410", teacher: "Гнедик Ю.О.", full_name: "Стешенко Юлія Олександрівна", aliases: ["Стешенко Ю.О."], slug: "t-hnedyk-iu-o", day: "Вівторок", day_num: 2, start: "14:10", end: "15:00", subjects: ["Всесвітня історія"] },
+    ],
+  };
+  // Четвер 2026-12-03, П'ятниця 2026-12-04, Субота 2026-12-05
+  const tHub = {
+    kind: "teacher", group: "Губанов А.Б.", teacher: "Губанов А.Б.", slug: "t-hubanov-a-b", courses: [1, 2],
+    days: {
+      "2026-12-03": {
+        items: [
+          { pair: 1, start: "08:00", end: "09:20", type: "Пр", subject: "Інформатика", groups: ["ПД-11"], group_label: "ПД-11", room: "" },
+          { pair: 2, start: "09:30", end: "10:50", type: "Пр", subject: "Комп'ютерні технології", groups: ["ПД-21"], group_label: "ПД-21", room: "", changed: true },
+          { pair: 3, start: "11:00", end: "12:15", type: "Пр", subject: "Інформатика", groups: ["СОБ-11"], group_label: "СОБ-11", room: "202", cancelled: true, cancel_note: "заміна → Математика" },
+          { pair: 4, start: "12:45", end: "14:00", type: "Лк", subject: "Інформатика", groups: ["СОБ-11"], group_label: "СОБ-11", room: "потік", online: true },
+        ],
+      },
+      "2026-12-04": {
+        items: [
+          { pair: 1, start: "08:00", end: "09:20", type: "Пр", subject: "Інформатика", groups: ["ПД-11"], group_label: "ПД-11", room: "301" },
+        ],
+      },
+    },
+    changes: [],
+  };
+  const tHned = {
+    kind: "teacher", group: "Гнедик Ю.О.", teacher: "Гнедик Ю.О.", aliases: ["Стешенко Ю.О."], slug: "t-hnedyk-iu-o", courses: [1],
+    days: {
+      "2026-12-03": { items: [{ pair: 1, start: "08:00", end: "09:20", type: "Пр", subject: "Всесвітня історія", groups: ["СОБ-11"], group_label: "СОБ-11", room: "202" }] },
+    },
+    changes: [],
+  };
+  const gSob = {
+    group: "СОБ-11", course: 1, slug: "sob-11", room: "202", changes: [],
+    days: {
+      "2026-12-03": {
+        items: [
+          { pair: 1, start: "08:00", end: "09:20", type: "Пр", subject: "Всесвітня історія", teacher: "к.і.н. Стешенко Ю.О.", room: "202" },
+          { pair: 4, start: "12:45", end: "14:00", type: "Лк", subject: "Інформатика", teacher: "Губанов А.Б.", room: "202" },
+        ],
+      },
+    },
+  };
+  await api(env, "/api/state/set", {
+    key: "site:bundle",
+    value: { hash: "hw1", updated: "2026-12-03T07:00:00+02:00", index: idx, consultations: cons, groups: { "t-hubanov-a-b": tHub, "t-hnedyk-iu-o": tHned, "sob-11": gSob } },
+    ttl: 86400,
+  });
+  await env.USERS.put("u:801", "", { metadata: { g: "СОБ-11", m: 1, e: 1, c: 1, w: 1, s: 0, sg: 0, mh: 6, eh: 18, mv: 3 } });
+
+  const OrigDate = globalThis.Date;
+  let fakeNowMs = Date.parse("2026-12-03T06:30:00Z"); // Четвер 08:30 Київ (1 пара, ще 50 хв)
+  globalThis.Date = class extends OrigDate {
+    constructor(...args) { super(...(args.length ? args : [fakeNowMs])); }
+    static now() { return fakeNowMs; }
+  };
+
+  const postMsg = async (chatId, text) => {
+    calls = [];
+    let done;
+    await worker.fetch(new Request("https://w.test/", {
+      method: "POST",
+      headers: { "X-Telegram-Bot-Api-Secret-Token": SECRET },
+      body: JSON.stringify({ message: { chat: { id: chatId, type: "private" }, text } }),
+    }), env, { waitUntil: (p) => (done = p) });
+    await done;
+    return tgSends().at(-1)?.body;
+  };
+  const postCb = async (chatId, data) => {
+    calls = [];
+    let done;
+    await worker.fetch(new Request("https://w.test/", {
+      method: "POST",
+      headers: { "X-Telegram-Bot-Api-Secret-Token": SECRET },
+      body: JSON.stringify({ callback_query: { id: "cb_" + data, from: { id: chatId }, message: { chat: { id: chatId }, message_id: 77, text: "x" }, data } }),
+    }), env, { waitUntil: (p) => (done = p) });
+    await done;
+    return calls.find((c) => c.url.endsWith("/editMessageText"))?.body;
+  };
+
+  try {
+    env.USERS.listCalls = 0;
+
+    // 1) Кнопка «🔎 Де викладач?» у студента СОБ-11 показує викладачів його групи
+    const menuMsg = await postMsg(801, "🔎 Де викладач?");
+    assert.ok(menuMsg.text.includes("Викладачі групи <b>СОБ-11</b>"));
+    const menuKb = JSON.stringify(menuMsg.reply_markup);
+    assert.ok(menuKb.includes("wh:t-hubanov-a-b") && menuKb.includes("wh:t-hnedyk-iu-o"));
+
+    // 2) Зараз іде 1 пара (08:30): fallback ауд. 301 з ПД-11, група, час, 50 хв, маршрут на сьогодні, кнопки
+    const m1 = await postMsg(801, "/find Губанов");
+    assert.ok(m1.text.includes("Зараз іде 1 пара") && m1.text.includes("ще 50 хв"));
+    assert.ok(m1.text.includes("ауд. 301") && m1.text.includes("ПД-11") && m1.text.includes("Інформатика"));
+    assert.ok(m1.text.includes("Маршрут на сьогодні"));
+    const kb1 = JSON.stringify(m1.reply_markup);
+    assert.ok(kb1.includes("wh:t-hubanov-a-b") && kb1.includes("whw:t-hubanov-a-b:2026-11-30") && kb1.includes("wh:menu"));
+
+    // 3) Перерва (09:25) → наступна 2 пара (заміна), ПД-21 без кімнати → "ауд. не вказано"
+    fakeNowMs = Date.parse("2026-12-03T07:25:00Z"); // 09:25 Київ
+    const mBreak = await postMsg(801, "де зараз Губанов?");
+    assert.ok(mBreak.text.includes("Зараз перерва") && mBreak.text.includes("через 5 хв"));
+    assert.ok(mBreak.text.includes("ауд. не вказано") && mBreak.text.includes("ПД-21") && mBreak.text.includes("заміна"));
+
+    // 4) Під час 2 пари (10:00) → заміна 🔄
+    fakeNowMs = Date.parse("2026-12-03T08:00:00Z"); // 10:00 Київ
+    const mSub = await postMsg(801, "Губанов");
+    assert.ok(mSub.text.includes("Зараз іде 2 пара") && mSub.text.includes("заміна") && mSub.text.includes("ауд. не вказано"));
+    // Введення прізвища студентом НЕ перезаписує його групу
+    assert.equal((await env.USERS.getWithMetadata("u:801")).metadata.g, "СОБ-11");
+
+    // 5) Під час скасованої 3 пари (11:20) → показує вікно, не активну пару, і вказує на 4 пару (дистанційно)
+    fakeNowMs = Date.parse("2026-12-03T09:20:00Z"); // 11:20 Київ
+    const mCancel = await postMsg(801, "/find Губанов");
+    assert.ok(mCancel.text.includes("Зараз вікно") && mCancel.text.includes("заміна → Математика"));
+    assert.ok(mCancel.text.includes("дистанційно") && mCancel.text.includes("Наступна: 4 пара"));
+
+    // 6) Під час відпрацювання (14:25) → статус активної консультації
+    fakeNowMs = Date.parse("2026-12-03T12:25:00Z"); // 14:25 Київ
+    const mCons = await postMsg(801, "/find Губанов");
+    assert.ok(mCons.text.includes("Зараз відпрацювання / консультація") && mCons.text.includes("ще 35 хв"));
+    assert.ok(mCons.text.includes("Аудиторію уточнюйте у викладача"));
+
+    // 7) Після всіх пар (16:00) → найближча пара завтра (П'ятниця 04.12)
+    fakeNowMs = Date.parse("2026-12-03T14:00:00Z"); // 16:00 Київ
+    const mDone = await postMsg(801, "/find Губанов");
+    assert.ok(mDone.text.includes("Сьогодні пари вже завершились"));
+    assert.ok(mDone.text.includes("Завтра, 04.12") && mDone.text.includes("08:00–09:20") && mDone.text.includes("ауд. 301"));
+
+    // 8) Вихідний день (субота 05.12 12:00) + толерантний пошук за ступенем та аліасом «к.і.н. Стешенко»
+    fakeNowMs = Date.parse("2026-12-05T10:00:00Z"); // Субота 12:00 Київ
+    const mWknd = await postMsg(801, "/find к.і.н. стешенко");
+    assert.ok(mWknd.text.includes("Гнедик Ю.О.") && mWknd.text.includes("Сьогодні вихідний"));
+    assert.ok(mWknd.text.includes("Найближче відпрацювання") && mWknd.text.includes("Вівторок, 14:10–15:00"));
+
+    // 9) Неоднозначний пошук за прізвищем ("Іванов" -> Іванов А.А. + Іванова Б.Б.)
+    const mAmb = await postMsg(801, "/find Іванов");
+    assert.ok(mAmb.text.includes("Знайшов кількох викладачів"));
+    assert.ok(JSON.stringify(mAmb.reply_markup).includes("wh:t-ivanov-a-a"));
+    assert.ok(JSON.stringify(mAmb.reply_markup).includes("wh:t-ivanova-b-b"));
+
+    // 10) Інлайн-кнопки whw: (тиждень викладача) і wh: (оновлення) не змінюють групу студента і не роблять KV.list
+    const wkEdit = await postCb(801, "whw:t-hubanov-a-b:2026-11-30");
+    assert.ok(wkEdit.text.includes("Тиждень 30.11–04.12") && wkEdit.text.includes("Губанов А.Б."));
+    assert.ok(JSON.stringify(wkEdit.reply_markup).includes("wh:t-hubanov-a-b"));
+    const refEdit = await postCb(801, "wh:t-hubanov-a-b");
+    assert.ok(refEdit.text.includes("Де зараз Губанов А.Б."));
+    assert.equal((await env.USERS.getWithMetadata("u:801")).metadata.g, "СОБ-11");
+    assert.equal(env.USERS.listCalls, 0);
+  } finally {
+    globalThis.Date = OrigDate;
+  }
+});
+
+test("Mini App (docs/app.js): вкладка #where — пошук викладача, пара зараз, fallback ауд., консультація та гайд встановлення", async () => {
+  const vm = await import("node:vm");
+  const { readFileSync } = await import("node:fs");
+  const appSrc = readFileSync(new URL("../docs/app.js", import.meta.url), "utf8");
+  const idx = {
+    hash: "v13", short: "ПФК НЮУ", bot: "pfkrozkladBot", source_page: "https://nlu.edu.ua/", updated: "2026-12-03T08:00",
+    bells: { 1: ["08:00", "09:20"], 2: ["09:30", "10:50"] },
+    courses: { 1: [{ name: "ПД-14", slug: "pd-14", room: "305" }] },
+    teachers: [
+      { name: "Кришталь Ю.В.", slug: "t-kryshtal-iu-v", degree: "", courses: [1], subjects: ["Теорія права"] },
+      { name: "Нога П.П.", slug: "t-noha-p-p", degree: "", courses: [1], subjects: ["Фінансове право"] },
+    ],
+    pdfs: [],
+  };
+  const cons = {
+    items: [
+      { id: "t-kryshtal-iu-v:4:1410", teacher: "Кришталь Ю.В.", full_name: "Кришталь Юлія Віталіївна", slug: "t-kryshtal-iu-v", day: "Четвер", day_num: 4, start: "14:10", end: "16:00", subjects: ["Теорія права"] },
+    ],
+    sources: [],
+  };
+  const grpDoc = {
+    group: "ПД-14", course: 1, slug: "pd-14", room: "305", changes: [],
+    days: { "2026-12-03": { items: [{ pair: 1, start: "08:00", end: "09:20", type: "Пр", subject: "Теорія права", teacher: "Кришталь Ю.В." }] } },
+  };
+  const tKry = {
+    kind: "teacher", group: "Кришталь Ю.В.", teacher: "Кришталь Ю.В.", slug: "t-kryshtal-iu-v", courses: [1],
+    days: {
+      "2026-12-03": {
+        items: [{ pair: 1, start: "08:00", end: "09:20", type: "Пр", subject: "Теорія права", groups: ["ПД-14"], group_label: "ПД-14", room: "" }],
+      },
+    },
+    changes: [],
+  };
+
+  let fakeNowMs = Date.parse("2026-12-03T06:40:00Z"); // Четвер 08:40 Київ
+  const FixedDate = class extends Date {
+    constructor(...args) { super(...(args.length ? args : [fakeNowMs])); }
+    static now() { return fakeNowMs; }
+  };
+  const els = new Map();
+  const mkEl = (id) => ({
+    id, innerHTML: "", textContent: "", href: "", hidden: false, dataset: {},
+    classList: { toggle() {} }, setAttribute() {}, addEventListener() {},
+    querySelectorAll: () => [], querySelector: () => null,
+  });
+  for (const id of ["#view", "#title", "#subtitle", "#ics", "#banner", "#changes-dot", "#checked", "#src", "#brand-btn", "#where-btn", "#change-group", "#theme-cycle", "#install", "#install-hint"]) els.set(id, mkEl(id));
+  const ctx = vm.createContext({
+    URL, URLSearchParams, Intl, Date: FixedDate, Set, Map, Promise, Math, Object, Array, String, Number, Boolean, RegExp, encodeURIComponent,
+    location: { href: "https://site.test/?g=ПД-14&find=t-kryshtal-iu-v#where", pathname: "/", search: "?g=ПД-14&find=t-kryshtal-iu-v", hash: "#where" },
+    history: { replaceState() {} },
+    localStorage: { _m: {}, getItem(k) { return this._m[k] || null; }, setItem(k, v) { this._m[k] = v; } },
+    navigator: {},
+    window: { addEventListener() {}, matchMedia: () => ({ matches: false }), scrollTo() {} },
+    document: { hidden: false, title: "", querySelector: (s) => els.get(s) || null, querySelectorAll: () => [], addEventListener() {} },
+    setInterval: () => 0,
+    fetch: async (url) => {
+      if (url.startsWith("data/index.json")) return { ok: true, json: async () => idx };
+      if (url.startsWith("data/consultations.json")) return { ok: true, json: async () => cons };
+      if (url.startsWith("data/g/pd-14.json")) return { ok: true, json: async () => grpDoc };
+      if (url.startsWith("data/t/t-kryshtal-iu-v.json")) return { ok: true, json: async () => tKry };
+      throw new Error("unexpected fetch: " + url);
+    },
+  });
+  vm.runInContext(appSrc, ctx);
+  await new Promise((r) => setTimeout(r, 25));
+
+  const htmlNow = els.get("#view").innerHTML;
+  assert.ok(htmlNow.includes("Зараз · 1 пара") && htmlNow.includes("Кришталь Ю.В."));
+  assert.ok(htmlNow.includes("ауд. 305") && htmlNow.includes("ПД-14") && htmlNow.includes("Маршрут на сьогодні"));
+
+  // Консультація о 14:30
+  fakeNowMs = Date.parse("2026-12-03T12:30:00Z");
+  ctx.render();
+  assert.ok(els.get("#view").innerHTML.includes("Зараз · Консультація") && els.get("#view").innerHTML.includes("Аудиторію уточнюйте у викладача"));
+
+  // Список викладачів та фільтр за прізвищем + повним іменем
+  ctx.WHERE_SLUG = "";
+  ctx.WHERE_Q = "Юлія";
+  ctx.render();
+  const htmlList = els.get("#view").innerHTML;
+  assert.ok(htmlList.includes("Кришталь Ю.В.") && !htmlList.includes("Нога П.П."));
+
+  // Гайд встановлення PWA на вкладці Ще
+  ctx.TAB = "more";
+  ctx.INSTALL_OPEN = true;
+  ctx.render();
+  assert.ok(els.get("#view").innerHTML.includes("Працює офлайн") && els.get("#view").innerHTML.includes("Відкрити в браузері"));
 });

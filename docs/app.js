@@ -11,6 +11,13 @@ var WEEK_SEL = null;          // обраний день тижня (YYYY-MM-DD)
 var PICK_MODE = "student";
 var CONSULT_MODE = "today";   // "today" | "week" | "mine"
 var CONSULT_Q = "";
+var WHERE_Q = "";
+var WHERE_SLUG = "";
+var WHERE_LOADING = false;
+var WHERE_ERR = "";
+var TEACHER_CACHE = {};
+var INSTALL_OPEN = false;
+var INSTALL_OS = typeof navigator !== "undefined" && /iphone|ipad|ipod/i.test(navigator.userAgent || "") ? "ios" : "android";
 if (TAB === "tomorrow") { TAB = "today"; DAY_MODE = "tomorrow"; }
 const isTeacher = () => !!(SITE && SITE.kind === "teacher");
 
@@ -120,6 +127,8 @@ const I = {
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>',
   moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/>',
+  pin: '<path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/>',
 };
 const svg = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true">${I[k] || I.cap}</svg>`;
 
@@ -405,6 +414,293 @@ function consultHTML() {
 }
 
 /* ---------- вкладки ---------- */
+/* ---------- де викладач зараз ---------- */
+const normTeacherSearch = (s) => normTeacher(s).replace(/[.,'’ʼ\-\s]+/g, "");
+function teacherItemTimes(it) {
+  const b = INDEX?.bells?.[String(it.pair)];
+  const start = it.start || b?.[0] || "";
+  const end = it.end || b?.[1] || "";
+  return { start, end, startSec: start ? toSec(start) : 0, endSec: end ? toSec(end) : 0 };
+}
+function resolveTeacherRoom(it) {
+  if (!it) return "ауд. не вказано";
+  if (it.online) return "дистанційно";
+  const raw = String(it.room || "").trim();
+  if (raw && raw.toLowerCase() !== "потік") {
+    return /^\d+(?:\s*,\s*\d+)*$/.test(raw) ? `ауд. ${raw}` : raw;
+  }
+  const byName = new Map();
+  for (const gs of Object.values(INDEX?.courses || {})) {
+    for (const g of gs) if (g.room) byName.set(g.name.toLowerCase(), String(g.room).trim());
+  }
+  const groups = it.groups?.length ? it.groups : (it.group_label ? [it.group_label] : []);
+  const rooms = [...new Set(groups.map((gn) => byName.get(String(gn).toLowerCase())).filter(Boolean))];
+  if (rooms.length) {
+    const joined = rooms.join(", ");
+    return /^\d+(?:\s*,\s*\d+)*$/.test(joined) ? `ауд. ${joined}` : joined;
+  }
+  return "ауд. не вказано";
+}
+function myGroupTeachers() {
+  if (!SITE || isTeacher() || !INDEX?.teachers?.length) return [];
+  const byKey = new Map(), bySur = new Map();
+  for (const t of INDEX.teachers) {
+    for (const nm of [t.name, ...(t.aliases || [])]) {
+      const k = normTeacherSearch(nm);
+      if (k) byKey.set(k, t);
+      const sn = surnameOf(normTeacher(nm));
+      if (sn.length >= 3) {
+        if (!bySur.has(sn)) bySur.set(sn, new Set());
+        bySur.get(sn).add(t.slug);
+      }
+    }
+  }
+  const bySlug = new Map(INDEX.teachers.map((t) => [t.slug, t]));
+  const found = new Map();
+  for (const d of Object.values(SITE.days || {})) {
+    for (const it of d.items || []) {
+      if (it.cancelled || !it.teacher) continue;
+      let t = byKey.get(normTeacherSearch(it.teacher));
+      if (!t) {
+        const slugs = bySur.get(surnameOf(normTeacher(it.teacher)));
+        if (slugs?.size === 1) t = bySlug.get([...slugs][0]);
+      }
+      if (t) found.set(t.slug, t);
+    }
+  }
+  return [...found.values()].sort((a, b) => a.name.localeCompare(b.name, "uk"));
+}
+async function loadTeacherForWhere(slug) {
+  WHERE_SLUG = slug;
+  WHERE_ERR = "";
+  if (TEACHER_CACHE[slug]) { WHERE_LOADING = false; render(); return; }
+  WHERE_LOADING = true;
+  render();
+  try {
+    const r = await fetch(`data/t/${slug}.json?` + encodeURIComponent(INDEX?.hash || Date.now()), { cache: "no-cache" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    TEACHER_CACHE[slug] = await r.json();
+  } catch (e) {
+    WHERE_ERR = "Не вдалося завантажити розклад викладача. Перевір інтернет і спробуй ще раз.";
+  } finally {
+    WHERE_LOADING = false;
+    render();
+  }
+}
+function locateTeacherNow(tDoc) {
+  const kn = kyivNow();
+  const todayIso = kn.iso, nowSec = kn.sec, todayWd = dow(todayIso);
+  const todayDay = tDoc.days?.[todayIso] || null;
+  const withTm = (it) => { const t = teacherItemTimes(it); return { ...it, _start: t.start, _end: t.end, _startSec: t.startSec, _endSec: t.endSec }; };
+  const todayItems = (todayDay?.items || []).map(withTm).sort((a, b) => a._startSec - b._startSec || a.pair - b.pair);
+  const liveToday = todayItems.filter((it) => !it.cancelled);
+  const cancelledToday = todayItems.filter((it) => it.cancelled);
+  const currentLessons = liveToday.filter((it) => it._start && it._end && it._startSec <= nowSec && nowSec < it._endSec);
+  const cancelledNow = cancelledToday.find((it) => it._start && it._end && it._startSec <= nowSec && nowSec < it._endSec) || null;
+  const prevLesson = [...liveToday].reverse().find((it) => it._end && it._endSec <= nowSec) || null;
+  const nextLessonToday = liveToday.find((it) => it._start && it._startSec > nowSec) || null;
+
+  const cSlots = consultSlotsForTeacher(tDoc.slug || tDoc.teacher);
+  const todayConsults = cSlots.filter((c) => c.day_num === todayWd).sort((a, b) => toSec(a.start) - toSec(b.start));
+  const currentConsult = todayConsults.find((c) => toSec(c.start) <= nowSec && nowSec < toSec(c.end)) || null;
+  const nextConsultToday = todayConsults.find((c) => toSec(c.start) > nowSec) || null;
+
+  let nextFutureLesson = null;
+  for (const iso of Object.keys(tDoc.days || {}).sort()) {
+    if (iso <= todayIso) continue;
+    const fut = (tDoc.days[iso]?.items || []).filter((it) => !it.cancelled).map(withTm).sort((a, b) => a._startSec - b._startSec || a.pair - b.pair);
+    if (fut.length) { nextFutureLesson = { iso, item: fut[0] }; break; }
+  }
+  let nextConsult = null;
+  if (nextConsultToday) nextConsult = { slot: nextConsultToday, offset: 0 };
+  else {
+    for (let off = 1; off <= 7; off++) {
+      const wd = (todayWd + off) % 7;
+      const ds = cSlots.filter((c) => c.day_num === wd).sort((a, b) => toSec(a.start) - toSec(b.start));
+      if (ds.length) { nextConsult = { slot: ds[0], offset: off }; break; }
+    }
+  }
+
+  let state = "empty", reason = "";
+  if (currentLessons.length) state = "lesson";
+  else if (currentConsult) state = "consult";
+  else if (todayDay && (nextLessonToday || nextConsultToday)) {
+    state = "break";
+    if (cancelledNow) reason = "cancelled_window";
+    else if (!nextLessonToday && nextConsultToday) reason = "before_consult";
+    else if (!prevLesson && nextLessonToday) reason = "before";
+    else if (prevLesson && nextLessonToday) {
+      reason = nextLessonToday.pair - prevLesson.pair <= 1 && (nextLessonToday._startSec - prevLesson._endSec) <= 35 * 60 ? "break" : "window";
+    }
+  } else if ([0, 6].includes(todayWd) && !todayItems.length) state = "weekend";
+  else if (!todayDay) state = "unpublished";
+  else if (liveToday.length) state = "done";
+  else if (cancelledToday.length) state = "cancelled_day";
+
+  return { todayIso, todayWd, nowSec, todayItems, currentLessons, cancelledNow, nextLessonToday, todayConsults, currentConsult, nextConsultToday, nextFutureLesson, nextConsult, state, reason };
+}
+function whereStatusHTML(tDoc) {
+  const loc = locateTeacherNow(tDoc);
+  let hero = "";
+  if (loc.state === "lesson") {
+    const cur = loc.currentLessons[0];
+    const rm = resolveTeacherRoom(cur);
+    const total = cur._endSec - cur._startSec, passed = loc.nowSec - cur._startSec;
+    const nxt = loc.nextLessonToday;
+    hero = `<section class="hero fade">
+      <div class="label">Зараз · ${cur.pair} пара · ${esc(tDoc.teacher)}</div>
+      <div class="big">${esc(((cur.type || "") + " " + cur.subject).trim())}</div>
+      <div class="meta">${cur.group_label ? esc(cur.group_label) + " · " : ""}${esc(cur._start)}–${esc(cur._end)}${cur.changed ? " · Заміна" : ""}</div>
+      <div class="where-room">${svg("pin")}<span>${esc(rm)}</span></div>
+      <div class="timer" aria-live="polite"><b data-countdown="${cur._endSec}">${dur(cur._endSec - loc.nowSec)}</b><span>до кінця</span></div>
+      <div class="bar"><i style="width:${Math.min(100, (passed / total) * 100).toFixed(1)}%"></i></div>
+      ${nxt ? `<div class="meta" style="margin-top:10px">Далі о ${esc(nxt._start)} — ${esc(resolveTeacherRoom(nxt))} (${esc(nxt.group_label || "—")})</div>` : loc.nextConsultToday ? `<div class="meta" style="margin-top:10px">Далі консультація о ${esc(loc.nextConsultToday.start)}–${esc(loc.nextConsultToday.end)}</div>` : `<div class="meta" style="margin-top:10px">Це остання пара сьогодні</div>`}
+    </section>`;
+  } else if (loc.state === "consult") {
+    const c = loc.currentConsult;
+    const stS = toSec(c.start), enS = toSec(c.end), total = enS - stS, passed = loc.nowSec - stS;
+    hero = `<section class="hero fade">
+      <div class="label">Зараз · Консультація · ${esc(tDoc.teacher)}</div>
+      <div class="big">Відпрацювання та консультація</div>
+      <div class="meta">${esc(c.start)}–${esc(c.end)} · ${(c.subjects || []).map(esc).join("; ")}</div>
+      <div class="where-room">${svg("pin")}<span>Аудиторію уточнюйте у викладача</span></div>
+      <div class="timer" aria-live="polite"><b data-countdown="${enS}">${dur(enS - loc.nowSec)}</b><span>до кінця</span></div>
+      <div class="bar"><i style="width:${Math.min(100, (passed / total) * 100).toFixed(1)}%"></i></div>
+    </section>`;
+  } else if (loc.state === "break") {
+    const lblMap = {
+      cancelled_window: `Вікно (${esc(loc.cancelledNow?.cancel_note || "пару скасовано")})`,
+      before: "Пари ще не почалися",
+      break: "Зараз перерва",
+      window: "Зараз вікно",
+      before_consult: "Попереду консультація",
+    };
+    const nx = loc.nextLessonToday, nc = loc.nextConsultToday;
+    if (nx) {
+      hero = `<section class="hero fade">
+        <div class="label">${lblMap[loc.reason] || "Перерва"} · ${esc(tDoc.teacher)}</div>
+        <div class="big">Наступна: ${esc(nx.subject)}</div>
+        <div class="meta">${nx.pair} пара · ${esc(nx._start)}–${esc(nx._end)}${nx.group_label ? " · " + esc(nx.group_label) : ""}${nx.changed ? " · Заміна" : ""}</div>
+        <div class="where-room">${svg("pin")}<span>${esc(resolveTeacherRoom(nx))}</span></div>
+        <div class="timer" aria-live="polite"><b data-countdown="${nx._startSec}">${dur(nx._startSec - loc.nowSec)}</b><span>до початку</span></div>
+      </section>`;
+    } else if (nc) {
+      const stS = toSec(nc.start);
+      hero = `<section class="hero fade">
+        <div class="label">${lblMap[loc.reason] || "Перерва"} · ${esc(tDoc.teacher)}</div>
+        <div class="big">Консультація о ${esc(nc.start)}</div>
+        <div class="meta">${esc(nc.start)}–${esc(nc.end)} · аудиторію уточнюйте у викладача</div>
+        <div class="timer" aria-live="polite"><b data-countdown="${stS}">${dur(stS - loc.nowSec)}</b><span>до початку</span></div>
+      </section>`;
+    }
+  } else {
+    const idleLabel = { weekend: "Вихідний", done: "На сьогодні все", cancelled_day: "Пари скасовано", unpublished: "Не опубліковано", empty: "Сьогодні пар немає" }[loc.state];
+    const fut = loc.nextFutureLesson;
+    const futDay = fut ? (fut.iso === addDays(loc.todayIso, 1) ? "Завтра" : `${DAYS[dow(fut.iso)]}, ${ddmm(fut.iso)}`) : "";
+    const nc = loc.nextConsult;
+    const ncText = nc ? `Відпрацювання: ${nc.offset === 0 ? "сьогодні" : nc.offset === 1 ? "завтра" : nc.slot.day}, ${nc.slot.start}–${nc.slot.end}` : "";
+    hero = `<section class="hero calm fade">
+      <div class="label">${idleLabel} · ${esc(tDoc.teacher)}</div>
+      <div class="big">${fut ? `${futDay}: ${esc(fut.item._start)} · ${esc(resolveTeacherRoom(fut.item))}` : "Найближчих пар не знайдено"}</div>
+      <div class="meta">${fut ? `${fut.item.group_label ? esc(fut.item.group_label) + " · " : ""}${esc(fut.item.subject)}` : ""}${fut && ncText ? " · " : ""}${esc(ncText)}</div>
+    </section>`;
+  }
+
+  const routeRows = [];
+  for (const it of loc.todayItems) {
+    const rm = resolveTeacherRoom(it);
+    const isNow = !it.cancelled && it._startSec <= loc.nowSec && loc.nowSec < it._endSec;
+    const isDone = !it.cancelled && loc.nowSec >= it._endSec;
+    const cls = ["lesson", "fade", isNow ? "now" : "", isDone ? "done" : "", it.cancelled ? "cancelled" : ""].filter(Boolean).join(" ");
+    const c = it.cancelled ? "#8F1D21" : subjectColor(it.subject);
+    routeRows.push(`<article class="${cls}" style="--c:${c};--cs:${c}18">
+      <div class="when"><span class="n">${it.pair}</span><span class="t">${esc(it._start)}</span></div>
+      <div class="what">
+        <div class="row1"><span class="ic">${svg(subjectIcon(it.subject))}</span><span class="name">${esc(it.subject)}</span></div>
+        <div class="info">${it.group_label ? `<span class="chip grp">${esc(it.group_label)}</span>` : ""}<span>${esc(it._start)}–${esc(it._end)}</span><span><b>${esc(rm)}</b></span></div>
+        ${it.cancelled ? `<div class="note">${esc(it.cancel_note || "Пару скасовано")}</div>` : it.changed ? `<div class="note">Заміна</div>` : ""}
+      </div></article>`);
+  }
+  for (const c of loc.todayConsults) {
+    const cNow = toSec(c.start) <= loc.nowSec && loc.nowSec < toSec(c.end);
+    routeRows.push(`<article class="lesson fade ${cNow ? "now" : ""}">
+      <div class="when consult-slot ${cNow ? "live" : ""}"><span class="n">${esc(c.start)}</span><span class="t">${esc(c.end)}</span></div>
+      <div class="what">
+        <div class="row1"><span class="name">Консультація / відпрацювання</span>${cNow ? `<span class="chip live">● зараз</span>` : ""}</div>
+        <div class="info"><span>${esc((c.subjects || []).join("; "))}</span></div>
+        <div class="muted" style="font-size:.78rem;margin-top:4px">Аудиторію уточнюйте у викладача</div>
+      </div></article>`);
+  }
+  const route = routeRows.length
+    ? `<div class="section-title"><h2>Маршрут на сьогодні</h2><span>${DAYS[loc.todayWd]}, ${ddmm(loc.todayIso)}</span></div><div class="list">${routeRows.join("")}</div>`
+    : "";
+  const actions = `<div class="where-actions">
+    <button type="button" class="where-btn primary" id="where-open-full">Відкрити тиждень викладача</button>
+    <button type="button" class="where-btn" id="where-back">← Інший викладач</button>
+  </div>`;
+  return hero + actions + route;
+}
+function whereHTML() {
+  const search = `<div class="search-wrap"><label class="sr-only" for="where-q">Пошук викладача за прізвищем або предметом</label>
+    <input type="search" id="where-q" class="search-input" value="${esc(WHERE_Q)}" placeholder="Прізвище або предмет, напр. «Кришталь»…" autocomplete="off"></div>`;
+  const head = `<div class="section-title"><h2>Де викладач зараз?</h2><span>${(INDEX?.teachers || []).length}</span></div>`;
+  if (WHERE_SLUG) {
+    if (WHERE_LOADING) return head + search + `<div class="empty">${svg("clock")}Завантажуємо розклад викладача…</div>`;
+    if (WHERE_ERR) return head + search + `<div class="empty">${svg("file")}${esc(WHERE_ERR)}<div class="where-actions" style="justify-content:center;margin-top:12px"><button type="button" class="where-btn" id="where-back">← До списку</button></div></div>`;
+    if (TEACHER_CACHE[WHERE_SLUG]) return head + search + whereStatusHTML(TEACHER_CACHE[WHERE_SLUG]);
+  }
+  const qNorm = normTeacherSearch(WHERE_Q);
+  const qLow = WHERE_Q.trim().toLowerCase();
+  const fullBySlug = new Map();
+  for (const c of (CONSULT && CONSULT.items) || []) {
+    if (c.slug && c.full_name) fullBySlug.set(c.slug, c.full_name);
+  }
+  const list = (INDEX?.teachers || []).filter((t) => {
+    if (!qLow) return true;
+    const full = fullBySlug.get(t.slug) || "";
+    return t.name.toLowerCase().includes(qLow)
+      || (qNorm && normTeacherSearch(t.name).includes(qNorm))
+      || (t.aliases || []).some((a) => a.toLowerCase().includes(qLow) || (qNorm && normTeacherSearch(a).includes(qNorm)))
+      || (full && (full.toLowerCase().includes(qLow) || (qNorm && normTeacherSearch(full).includes(qNorm))))
+      || (t.subjects || []).some((s) => s.toLowerCase().includes(qLow));
+  });
+  const myT = !qLow ? myGroupTeachers() : [];
+  const mySection = myT.length
+    ? `<div class="section-title"><h2>Викладачі ${esc(SITE.group)}</h2><span>${myT.length}</span></div>
+       <div class="where-chips">${myT.map((t) => `<button type="button" class="where-chip" data-where-slug="${esc(t.slug)}">${esc(t.name)}</button>`).join("")}</div>`
+    : "";
+  const allSection = `<div class="section-title"><h2>${qLow ? "Результати пошуку" : "Усі викладачі"}</h2><span>${list.length}</span></div>`
+    + (list.length
+      ? `<div class="days pick teachers">${list.map((t) =>
+          `<button type="button" data-where-slug="${esc(t.slug)}" aria-label="Де зараз ${esc(t.name)}"><span>${esc(t.name)}</span><small>${esc((t.subjects || []).slice(0, 2).join(" · ") || "Викладач")}</small></button>`
+        ).join("")}</div>`
+      : `<div class="empty">${svg("users")}Нікого не знайдено за «${esc(WHERE_Q)}»</div>`);
+  return head + search + mySection + allSection;
+}
+function installGuideHTML() {
+  if (!INSTALL_OPEN) return "";
+  const steps = INSTALL_OS === "ios"
+    ? `<ol class="install-steps">
+        <li>Якщо відкрито в <b>Telegram</b> — натисни значок <b>Safari</b> (або <b>⋯ → Відкрити в браузері</b>).</li>
+        <li>У Safari натисни кнопку <b>«Поділитися»</b> (квадрат зі стрілкою вгору).</li>
+        <li>Обери <b>«На початковий екран»</b> → <b>«Додати»</b>.</li>
+      </ol>`
+    : `<ol class="install-steps">
+        <li>Якщо відкрито в <b>Telegram</b> — натисни <b>⋮</b> угорі праворуч → <b>«Відкрити в браузері»</b> (Chrome).</li>
+        <li>У Chrome натисни <b>⋮</b> → <b>«Додати на головний екран»</b> (або <b>«Встановити застосунок»</b>).</li>
+        <li>Підтвердь — іконка «Розклад» з'явиться на екрані й відкриватиметься без інтернету.</li>
+      </ol>`;
+  return `<div class="install-guide fade">
+    <div class="install-badge">✓ Працює офлайн — розклад зберігається на пристрої</div>
+    <div class="seg" role="tablist" aria-label="Пристрій">
+      <button type="button" role="tab" aria-selected="${INSTALL_OS === "android"}" data-ios="android" class="${INSTALL_OS === "android" ? "active" : ""}">Android (Chrome)</button>
+      <button type="button" role="tab" aria-selected="${INSTALL_OS === "ios"}" data-ios="ios" class="${INSTALL_OS === "ios" ? "active" : ""}">iPhone (Safari)</button>
+    </div>
+    ${steps}
+    ${INSTALL_OS === "android" && deferredPrompt ? `<div class="where-actions"><button type="button" class="where-btn primary" id="install-now">📲 Встановити зараз</button></div>` : ""}
+  </div>`;
+}
+
 function renderTabsState() {
   document.querySelectorAll(".tabbar button").forEach((b) => {
     const active = b.dataset.tab === TAB;
@@ -412,6 +708,8 @@ function renderTabsState() {
     b.setAttribute("aria-selected", active ? "true" : "false");
     b.setAttribute("tabindex", active ? "0" : "-1");
   });
+  const wb = $("#where-btn");
+  if (wb) wb.classList.toggle("active", TAB === "where");
 }
 
 function wireConsultHints(container) {
@@ -517,6 +815,26 @@ function render() {
           <div class="body"><b>${headTxt}</b><span>${subTxt}</span></div></div>`;
       }).join("")}</div>` : `<div class="empty">${svg("check")}Замін немає</div>`) +
       `<p class="muted" style="margin:12px 2px">Минулі заміни показуються блідими ще тиждень.</p>`;
+  } else if (TAB === "where") {
+    v.innerHTML = whereHTML();
+    const wq = $("#where-q");
+    if (wq) {
+      wq.addEventListener("input", () => {
+        const pos = wq.selectionStart;
+        WHERE_Q = wq.value;
+        WHERE_SLUG = "";
+        WHERE_ERR = "";
+        render();
+        const nextW = $("#where-q");
+        if (nextW) { nextW.focus(); if (typeof pos === "number") nextW.setSelectionRange(pos, pos); }
+      });
+    }
+    v.querySelectorAll?.("[data-where-slug]").forEach((b) => b.addEventListener("click", () => loadTeacherForWhere(b.dataset.whereSlug)));
+    const wbBack = $("#where-back");
+    if (wbBack) wbBack.addEventListener("click", () => { WHERE_SLUG = ""; WHERE_ERR = ""; render(); });
+    const wbFull = $("#where-open-full");
+    if (wbFull && WHERE_SLUG) wbFull.addEventListener("click", () => selectGroup(WHERE_SLUG));
+    return;
   } else if (TAB === "pick") {
     v.innerHTML = pickerHTML();
     v.querySelectorAll?.("[data-pmode]").forEach((b) => b.addEventListener("click", () => { PICK_MODE = b.dataset.pmode; render(); }));
@@ -540,17 +858,22 @@ function render() {
     const tLabel = tMode === "dark" ? "Темна («нічна лаванда»)" : tMode === "light" ? "Світла («лаванда коледжу»)" : `Системна (${resolvedTheme() === "dark" ? "темна" : "світла"})`;
     v.innerHTML = `<div class="section-title"><h2>Ще</h2></div>
       <div class="card">
+        <a class="link-row" href="#where" id="open-where">${svg("search")}<div>Де знайти викладача зараз<small>Аудиторія, пара чи консультація наживо</small></div></a>
         <a class="link-row" href="#pick" id="change-group">${svg("users")}<div>${isTeacher() ? "Змінити викладача або групу" : "Змінити групу"}<small>Зараз: ${nowLabel}</small></div></a>
         <a class="link-row" href="#theme" id="theme-cycle">${svg(resolvedTheme() === "dark" ? "sun" : "moon")}<div>Тема оформлення<small>${esc(tLabel)} · натисни, щоб змінити</small></div></a>
         ${INDEX.bot ? `<a class="link-row" href="https://t.me/${esc(INDEX.bot)}?start=${esc(SITE.slug)}" target="_blank" rel="noopener">${svg("bot")}<div>Telegram-бот<small>${botDesc}</small></div></a>` : ""}
         <a class="link-row" href="${esc(webcal)}">${svg("cal")}<div>Підписатися в календарі<small>Google Calendar / iPhone — оновлюється сам</small></div></a>
         <a class="link-row" href="${esc(ics)}" download>${svg("file")}<div>Завантажити .ics<small>Разовий імпорт у календар</small></div></a>
-        <a class="link-row" href="#" id="install">${svg("phone")}<div>Встановити як застосунок<small id="install-hint">Іконка на головному екрані телефону</small></div></a>
+        <a class="link-row" href="#install" id="install">${svg("phone")}<div>Встановити як застосунок<small id="install-hint">Працює офлайн · покрокова інструкція</small></div></a>
         <a class="link-row" href="${esc(INDEX.source_page)}" target="_blank" rel="noopener">${svg("ext")}<div>Сторінка розкладу коледжу<small>nlu.edu.ua</small></div></a>
       </div>
+      ${installGuideHTML()}
       <div class="section-title"><h2>PDF на сайті коледжу</h2></div>
       <div class="card">${pdfs.map((p) => `<a class="link-row" href="${esc(p.url)}" target="_blank" rel="noopener">${svg("file")}<div>${esc(p.title)}</div></a>`).join("") || '<p class="muted">Немає</p>'}</div>`;
+    $("#open-where")?.addEventListener("click", (e) => { e.preventDefault(); TAB = "where"; history.replaceState(null, "", location.pathname + location.search + "#where"); render(); window.scrollTo({ top: 0, behavior: "smooth" }); });
     $("#change-group").addEventListener("click", (e) => { e.preventDefault(); PICK_MODE = isTeacher() ? "teacher" : "student"; TAB = "pick"; render(); });
+    v.querySelectorAll?.("[data-ios]").forEach((b) => b.addEventListener("click", () => { INSTALL_OS = b.dataset.ios; render(); }));
+    $("#install-now")?.addEventListener("click", async () => { if (deferredPrompt) { deferredPrompt.prompt(); await deferredPrompt.userChoice; deferredPrompt = null; render(); } });
     $("#theme-cycle").addEventListener("click", (e) => {
       e.preventDefault();
       const cur = currentThemeMode();
@@ -567,13 +890,11 @@ window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); defe
 function setupInstall() {
   const a = $("#install"), hint = $("#install-hint");
   if (!a) return;
-  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
-  if (window.matchMedia("(display-mode: standalone)").matches) hint.textContent = "Вже встановлено ✓";
-  else if (ios) hint.textContent = "Safari → «Поділитися» → «На початковий екран»";
-  a.addEventListener("click", async (e) => {
+  if (window.matchMedia("(display-mode: standalone)").matches) hint.textContent = "Вже встановлено ✓ · працює офлайн";
+  a.addEventListener("click", (e) => {
     e.preventDefault();
-    if (deferredPrompt) { deferredPrompt.prompt(); await deferredPrompt.userChoice; deferredPrompt = null; }
-    else if (!ios) hint.textContent = "Меню браузера (⋮) → «Встановити застосунок» / «Додати на головний екран»";
+    INSTALL_OPEN = !INSTALL_OPEN;
+    render();
   });
 }
 let SW_REG = null;
@@ -690,6 +1011,7 @@ async function checkUpdates(force = false) {
       updateFooterMeta();
     }
     if (!hashChanged) return false;
+    TEACHER_CACHE = {};
     const v = encodeURIComponent(fresh.hash);
     const reqs = [
       fetch(`data/consultations.json?${v}`, { cache: "no-store" }).then((x) => (x.ok ? x.json() : null)).catch(() => null),
@@ -793,7 +1115,17 @@ async function init() {
       window.scrollTo({ top: 0, behavior: "smooth" });
     });
   }
-  if (!["today", "week", "consult", "changes", "more"].includes(TAB)) TAB = "today";
+  const wb = $("#where-btn");
+  if (wb) {
+    wb.addEventListener("click", () => {
+      if (!INDEX) return;
+      TAB = TAB === "where" ? (SITE ? "today" : "pick") : "where";
+      if (TAB !== "pick") history.replaceState(null, "", location.pathname + location.search + "#" + TAB);
+      render();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+  }
+  if (!["today", "week", "consult", "changes", "more", "where"].includes(TAB)) TAB = "today";
   const qs = new URLSearchParams(location.search);
   const themeParam = qs.get("theme");
   applyTheme(["light", "dark"].includes(themeParam) ? themeParam : currentThemeMode());
@@ -805,13 +1137,21 @@ async function init() {
   const tParam = qs.get("t");
   const wanted = tParam || qs.get("g") || localStorage.getItem("group");
   if (tParam) PICK_MODE = "teacher";
+  const findParam = qs.get("find");
   if (wanted && targetByNameOrSlug(wanted)) await selectGroup(wanted);
-  else { TAB = "pick"; $("#subtitle").textContent = INDEX.short || "ПФК НЮУ"; render(); }
-  setInterval(() => SITE && tick(), 20000);
+  else if (!findParam) { TAB = "pick"; $("#subtitle").textContent = INDEX.short || "ПФК НЮУ"; render(); }
+  if (findParam) {
+    const ft = targetByNameOrSlug(findParam);
+    TAB = "where";
+    if (!SITE) $("#subtitle").textContent = INDEX.short || "ПФК НЮУ";
+    if (ft && ft.kind === "teacher") await loadTeacherForWhere(ft.slug);
+    else { WHERE_Q = findParam; render(); }
+  }
+  setInterval(() => (SITE || TAB === "where") && tick(), 20000);
   setInterval(() => { if (!document.hidden && SITE) checkUpdates(); }, 600000);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
-      if (SITE) render();
+      if (SITE || TAB === "where") render();
       checkUpdates();
       SW_REG?.update?.().catch(() => {});
     }

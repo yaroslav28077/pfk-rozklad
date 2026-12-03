@@ -1632,6 +1632,7 @@ def setup_bot():
         {"command": "tomorrow", "description": "Пари завтра"},
         {"command": "week", "description": "Розклад на тиждень"},
         {"command": "consult", "description": "Відпрацювання та консультації"},
+        {"command": "find", "description": "Де знайти викладача зараз"},
         {"command": "changes", "description": "Заміни"},
         {"command": "group", "description": "Обрати / змінити групу"},
         {"command": "teacher", "description": "Розклад викладача"},
