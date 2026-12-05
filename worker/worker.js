@@ -7,6 +7,8 @@
 
 const DAYS = ["Неділя", "Понеділок", "Вівторок", "Середа", "Четвер", "П'ятниця", "Субота"];
 const SHORT = ["Нд", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
+const MONTHS = ["Січень", "Лютий", "Березень", "Квітень", "Травень", "Червень", "Липень", "Серпень", "Вересень", "Жовтень", "Листопад", "Грудень"];
+const MONTHS_SHORT = ["Січ", "Лют", "Бер", "Кві", "Тра", "Чер", "Лип", "Сер", "Вер", "Жов", "Лис", "Гру"];
 const NUM = ["0️⃣", "1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣"];
 const esc = (s) => String(s ?? "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
 const dow = (iso) => new Date(iso + "T12:00:00Z").getUTCDay();
@@ -296,13 +298,24 @@ function fmtWeek(g, monday, sg = 0) {
   const isT = g.kind === "teacher";
   const who = isT ? `🎓 ${esc(g.teacher || g.group)}` : esc(g.group);
   const out = [`🗓 <b>Тиждень ${ddmm(monday)}–${ddmm(addDays(monday, 4))}</b> · ${who}`];
+  let weekTotal = 0;
+  let anyDay = false;
   for (let i = 0; i < 6; i++) {
     const iso = addDays(monday, i);
     const day = g.days[iso];
     if (!day) { if (i < 5) out.push(`<b>${SHORT[dow(iso)]} ${ddmm(iso)}</b>: ⚠️ ще не опубліковано`); continue; }
+    anyDay = true;
     const L = (isT ? day.items : mine(day.items, sg)).filter((x) => !x.cancelled);
     if (!L.length) out.push(`<b>${SHORT[dow(iso)]} ${ddmm(iso)}</b>: пар немає 🎉`);
-    else out.push(`<b>${SHORT[dow(iso)]} ${ddmm(iso)}</b> · ${L[0].start}–${L[L.length - 1].end}\n` + L.map((x) => `  ${x.pair}. ${esc(x.subject)}${isT && x.group_label ? ` (${esc(x.group_label)})` : ""}${x.changed ? " 🔄" : ""}`).join("\n"));
+    else {
+      weekTotal += isT ? L.length : new Set(L.map((x) => x.pair)).size;
+      out.push(`<b>${SHORT[dow(iso)]} ${ddmm(iso)}</b> · ${L[0].start}–${L[L.length - 1].end}\n` + L.map((x) => `  ${x.pair}. ${esc(x.subject)}${isT && x.group_label ? ` (${esc(x.group_label)})` : ""}${x.changed ? " 🔄" : ""}`).join("\n"));
+    }
+  }
+  if (weekTotal > 0) out.push(`📊 Разом за тиждень: <b>${weekTotal} ${plural(weekTotal)}</b> (${weekTotal * 2} год)`);
+  else if (!anyDay) {
+    const dates = availDatesOf(g);
+    if (dates.length) out.push(`<i>Доступний розклад: ${ddmm(dates[0])}–${ddmm(dates[dates.length - 1])}</i>`);
   }
   return out.join("\n\n");
 }
@@ -324,7 +337,7 @@ function fmtChanges(g) {
 const helpText = (u, chatId, g) => [
   `Я бот розкладу <b>усіх груп і викладачів ПФК НЮУ</b> 👋`,
   u ? (g?.kind === "teacher" ? `🎓 Твій розклад: <b>${esc(g.teacher)}</b>` : `👥 Твоя група: <b>${esc(u.g)}</b>`) : "👥 Спершу обери групу (/group) або викладача (/teacher)",
-  `<b>Кнопки внизу</b>\n📅 Сьогодні · ➡️ Завтра · 🗓 Тиждень · 🔄 Заміни · 📝 Відпрац. · 🔎 Де викладач? (/find)`,
+  `<b>Кнопки внизу</b>\n📅 Сьогодні · ➡️ Завтра · 🗓 Тиждень · 🔄 Заміни · 📝 Відпрац. · 🔎 Де викладач? (/find)\n📊 Підрахунок пар — /count (напр. <code>/count 01.11-30.11</code> або <code>/count Гнідаш</code>)`,
   `<b>Сам пишу</b>\n🌅 зранку — пари на сьогодні\n🌆 увечері — пари на завтра\n🗓 у неділю — огляд тижня\n🔔 одразу — нові заміни й графік відпрацювань\n⏰ за 30 хв — нагадування на обрані консультації`,
   `Час, підгрупу й беззвучний режим — у ⚙️ <b>Налаштуваннях</b>.`,
   `Працюю і в груповому чаті: додай мене в чат і надішли /group.`,
@@ -591,8 +604,8 @@ function whereWeekView(env, tDoc, monday) {
     {
       inline_keyboard: [
         [{ text: "◀️ Попередній", callback_data: `whw:${tDoc.slug}:${addDays(mon, -7)}` }, { text: "Наступний ▶️", callback_data: `whw:${tDoc.slug}:${addDays(mon, 7)}` }],
-        [{ text: "🔎 Де зараз?", callback_data: "wh:" + tDoc.slug }, { text: "🔎 Інший викладач", callback_data: "wh:menu" }],
-        [{ text: "🌐 Сайт", url: siteLink(env, tDoc) }],
+        [{ text: "🔎 Де зараз?", callback_data: "wh:" + tDoc.slug }, { text: "📊 Підрахунок", callback_data: `cntt:${tDoc.slug}:w:${mon}` }],
+        [{ text: "🔎 Інший викладач", callback_data: "wh:menu" }, { text: "🌐 Сайт", url: siteLink(env, tDoc) }],
       ],
     },
   ];
@@ -644,6 +657,268 @@ function extractFindQuery(text) {
     return s.replace(/^.*?(?:де|знайти)\s+викладач[а-яіїєґ]*\??\s*/i, "").trim();
   }
   return s.replace(/^(?:де|знайти)\s+(?:зараз\s+)?/i, "").trim();
+}
+
+const availDatesOf = (g) => Object.keys(g?.days || {}).filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k)).sort();
+const availWeeksOf = (g) => [...new Set(availDatesOf(g).map((d) => mondayOf(d)))].sort();
+const availMonthsOf = (g) => [...new Set(availDatesOf(g).map((d) => d.slice(0, 7)))].sort();
+
+const MONTH_STEMS = [
+  [1, "січ"], [2, "лют"], [3, "берез"], [4, "квіт"], [5, "трав"], [6, "черв"],
+  [7, "лип"], [8, "серп"], [9, "верес"], [10, "жовт"], [11, "листопад"], [12, "груд"],
+];
+
+function parseDateRange(q, refIso = kyivISO()) {
+  const s = String(q || "").trim();
+  if (!s) return null;
+  const refYear = +refIso.slice(0, 4);
+  const pad2 = (n) => String(n).padStart(2, "0");
+
+  // 1) YYYY-MM-DD .. YYYY-MM-DD
+  let m = s.match(/(\d{4}-\d{2}-\d{2})\s*(?:-|–|—|\.\.|по|і|та|\s)\s*(\d{4}-\d{2}-\d{2})/i);
+  if (m) {
+    const fromIso = m[1] <= m[2] ? m[1] : m[2];
+    const toIso = m[1] <= m[2] ? m[2] : m[1];
+    return { mode: "r", val: `${fromIso.replace(/-/g, "")}-${toIso.replace(/-/g, "")}`, fromIso, toIso, label: `${ddmm(fromIso)}–${ddmm(toIso)}`, matchedText: m[0] };
+  }
+
+  // 2) DD.MM(.YYYY) - DD.MM(.YYYY)
+  m = s.match(/(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?\s*(?:-|–|—|\.\.|по|\s)\s*(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?/i);
+  if (m) {
+    const d1 = +m[1], m1 = +m[2], y1Raw = m[3];
+    const d2 = +m[4], m2 = +m[5], y2Raw = m[6];
+    if (m1 >= 1 && m1 <= 12 && d1 >= 1 && d1 <= 31 && m2 >= 1 && m2 <= 12 && d2 >= 1 && d2 <= 31) {
+      const normY = (y, def) => (!y ? def : y.length === 2 ? 2000 + +y : +y);
+      let y1 = normY(y1Raw, refYear);
+      let y2 = normY(y2Raw, y1);
+      if (!y2Raw && m1 >= 9 && m2 <= 6) y2 = y1 + 1;
+      const a = `${y1}-${pad2(m1)}-${pad2(d1)}`;
+      const b = `${y2}-${pad2(m2)}-${pad2(d2)}`;
+      const fromIso = a <= b ? a : b;
+      const toIso = a <= b ? b : a;
+      return { mode: "r", val: `${fromIso.replace(/-/g, "")}-${toIso.replace(/-/g, "")}`, fromIso, toIso, label: `${ddmm(fromIso)}–${ddmm(toIso)}`, matchedText: m[0] };
+    }
+  }
+
+  // 3) Назва місяця (листопад, грудень, у листопаді...)
+  const low = s.toLowerCase();
+  for (const [mNum, stem] of MONTH_STEMS) {
+    const re = new RegExp(`(?:^|\\s)(?:за\\s+|у\\s+|в\\s+)?(${stem}[а-яіїєґ]*)(?![а-яіїєґ])`, "i");
+    const mm = low.match(re);
+    if (mm) {
+      const ym = `${refYear}-${pad2(mNum)}`;
+      return { mode: "m", val: ym, fromIso: `${ym}-01`, toIso: `${ym}-31`, label: `${MONTHS[mNum - 1]} ${refYear}`, matchedText: mm[0] };
+    }
+  }
+  return null;
+}
+
+function defaultCountMode(g, nowMs = Date.now()) {
+  const todayIso = kyivISO(new Date(nowMs));
+  const curMonth = todayIso.slice(0, 7);
+  const months = availMonthsOf(g);
+  if (months.includes(curMonth)) return { mode: "m", val: curMonth };
+  if (months.length) return { mode: "m", val: months[months.length - 1] };
+  return { mode: "all", val: "0" };
+}
+
+function resolveCountSpec(g, mode, val, onlyDone = false, nowMs = Date.now()) {
+  const todayIso = kyivISO(new Date(nowMs));
+  const dates = availDatesOf(g);
+  if (mode === "w") {
+    const mon = /^\d{4}-\d{2}-\d{2}$/.test(val || "") ? val : mondayOf(todayIso);
+    return { mode: "w", val: mon, fromIso: mon, toIso: addDays(mon, 5), label: `Тиждень ${ddmm(mon)}–${ddmm(addDays(mon, 4))}`, onlyDone: !!onlyDone };
+  }
+  if (mode === "m") {
+    const ym = /^\d{4}-\d{2}$/.test(val || "") ? val : defaultCountMode(g, nowMs).val;
+    const mIdx = Math.max(0, Math.min(11, (+ym.slice(5, 7) || 1) - 1));
+    return { mode: "m", val: ym, fromIso: `${ym}-01`, toIso: `${ym}-31`, label: `${MONTHS[mIdx]} ${ym.slice(0, 4)}`, onlyDone: !!onlyDone };
+  }
+  if (mode === "r") {
+    const m = String(val || "").match(/^(\d{4})(\d{2})(\d{2})-(\d{4})(\d{2})(\d{2})$/);
+    if (m) {
+      const fromIso = `${m[1]}-${m[2]}-${m[3]}`;
+      const toIso = `${m[4]}-${m[5]}-${m[6]}`;
+      return { mode: "r", val, fromIso, toIso, label: `${ddmm(fromIso)}–${ddmm(toIso)}`, onlyDone: !!onlyDone };
+    }
+  }
+  const fromIso = dates[0] || "";
+  const toIso = dates[dates.length - 1] || "";
+  const label = dates.length ? `Увесь період (${ddmm(fromIso)}–${ddmm(toIso)})` : "Увесь період";
+  return { mode: "all", val: "0", fromIso, toIso, label, onlyDone: !!onlyDone };
+}
+
+function countPairs(g, { fromIso = "", toIso = "", sg = 0, onlyDone = false, todayIso = kyivISO() } = {}) {
+  const isT = g?.kind === "teacher";
+  const dates = availDatesOf(g).filter((iso) => (!fromIso || iso >= fromIso) && (!toIso || iso <= toIso));
+  let totalPairs = 0;
+  let conductedPairs = 0;
+  let lk = 0;
+  let pr = 0;
+  let changedCount = 0;
+  let cancelledCount = 0;
+  let activeDays = 0;
+  let hasFuture = false;
+  const subjMap = new Map();
+
+  const grpLabel = (it) => {
+    if (Array.isArray(it.groups) && it.groups.length === 1) return it.groups[0];
+    if (Array.isArray(it.groups) && it.groups.length === 2) return it.groups.join(", ");
+    if ((Array.isArray(it.groups) && it.groups.length > 2) || it.stream) return "потік";
+    return it.group_label || "інше";
+  };
+
+  for (const iso of dates) {
+    const day = g.days[iso];
+    const rawItems = isT ? (day?.items || []) : mine(day?.items || [], sg);
+    const liveAll = rawItems.filter((x) => !x.cancelled);
+    if (iso > todayIso && liveAll.length) hasFuture = true;
+    if (onlyDone && iso > todayIso) continue;
+
+    cancelledCount += rawItems.length - liveAll.length;
+    if (!liveAll.length) continue;
+    activeDays++;
+
+    if (isT) {
+      totalPairs += liveAll.length;
+      if (iso <= todayIso) conductedPairs += liveAll.length;
+      for (const it of liveAll) {
+        if (it.type === "Лк") lk++;
+        else if (it.type === "Пр") pr++;
+        if (it.changed) changedCount++;
+        const sName = it.subject || "Без назви";
+        let ent = subjMap.get(sName);
+        if (!ent) { ent = { subject: sName, count: 0, lk: 0, pr: 0, groups: new Map() }; subjMap.set(sName, ent); }
+        ent.count++;
+        if (it.type === "Лк") ent.lk++;
+        else if (it.type === "Пр") ent.pr++;
+        const gl = grpLabel(it);
+        ent.groups.set(gl, (ent.groups.get(gl) || 0) + 1);
+      }
+    } else {
+      const dayPairs = new Set(liveAll.map((x) => x.pair)).size;
+      totalPairs += dayPairs;
+      if (iso <= todayIso) conductedPairs += dayPairs;
+      const seenPairSubj = new Set();
+      for (const it of liveAll) {
+        const sName = it.subject || "Без назви";
+        const k = `${it.pair}\0${sName}`;
+        if (seenPairSubj.has(k)) continue;
+        seenPairSubj.add(k);
+        if (it.type === "Лк") lk++;
+        else if (it.type === "Пр") pr++;
+        if (it.changed) changedCount++;
+        let ent = subjMap.get(sName);
+        if (!ent) { ent = { subject: sName, count: 0, lk: 0, pr: 0, groups: new Map() }; subjMap.set(sName, ent); }
+        ent.count++;
+        if (it.type === "Лк") ent.lk++;
+        else if (it.type === "Пр") ent.pr++;
+      }
+    }
+  }
+
+  const subjects = [...subjMap.values()]
+    .map((s) => ({
+      ...s,
+      groups: [...s.groups.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "uk")),
+    }))
+    .sort((a, b) => b.count - a.count || a.subject.localeCompare(b.subject, "uk"));
+
+  return {
+    totalPairs, conductedPairs, lk, pr, changedCount, cancelledCount,
+    activeDays, daysCount: dates.length, hasFuture, subjects,
+  };
+}
+
+function fmtCount(g, spec, sg = 0, nowMs = Date.now()) {
+  const todayIso = kyivISO(new Date(nowMs));
+  const isT = g.kind === "teacher";
+  const who = isT ? `🎓 ${esc(g.teacher || g.group)}` : esc(g.group);
+  const res = countPairs(g, { fromIso: spec.fromIso, toIso: spec.toIso, sg, onlyDone: spec.onlyDone, todayIso });
+  const lines = [
+    `📊 <b>Підрахунок пар</b> · ${who}`,
+    `📆 <b>${esc(spec.label)}</b>${spec.onlyDone ? ` <i>(лише проведені до ${ddmm(todayIso)})</i>` : ""}`,
+    "",
+  ];
+  if (!res.daysCount) {
+    lines.push("На цей період даних розкладу немає.");
+  } else {
+    lines.push(`✅ Усього: <b>${res.totalPairs} ${plural(res.totalPairs)}</b> (${res.totalPairs * 2} год)`);
+    if (!spec.onlyDone && res.hasFuture && res.conductedPairs !== res.totalPairs) {
+      lines.push(`📌 Вже проведено до ${ddmm(todayIso)}: <b>${res.conductedPairs} ${plural(res.conductedPairs)}</b> (${res.conductedPairs * 2} год)`);
+    }
+    const meta = [
+      res.pr ? `Пр: ${res.pr}` : "",
+      res.lk ? `Лк: ${res.lk}` : "",
+      res.changedCount ? `🔄 замін: ${res.changedCount}` : "",
+      res.cancelledCount ? `скасовано: ${res.cancelledCount}` : "",
+    ].filter(Boolean);
+    if (meta.length) lines.push(meta.join(" · "));
+    if (res.subjects.length) {
+      lines.push("", `📚 <b>${isT ? "За предметами та групами" : "За предметами"}</b>`);
+      for (const s of res.subjects.slice(0, 15)) {
+        lines.push(`• <b>${esc(s.subject)}</b> — ${s.count} ${plural(s.count)} (${s.count * 2} год)`);
+        if (isT && s.groups.length) {
+          lines.push(`   <i>${s.groups.map(([gn, c]) => `${esc(gn)}: ${c}`).join(" · ")}</i>`);
+        }
+      }
+      if (res.subjects.length > 15) lines.push(`<i>… та ще ${res.subjects.length - 15} предметів</i>`);
+    }
+  }
+  const allD = availDatesOf(g);
+  if (allD.length) {
+    lines.push("", `<i>Історія: ${ddmm(allD[0])}–${ddmm(allD[allD.length - 1])}. Діапазон: <code>/count 01.11-30.11</code></i>`);
+  }
+  return [lines.join("\n"), res];
+}
+
+function countKb(env, g, spec, res, prefix = "cnt", nowMs = Date.now()) {
+  const todayIso = kyivISO(new Date(nowMs));
+  const curMon = [0, 6].includes(dow(todayIso)) ? mondayOf(addDays(todayIso, 2)) : mondayOf(todayIso);
+  const prevMon = addDays(curMon, -7);
+  const doneSuf = spec.onlyDone ? ":1" : "";
+  const isAct = (m, v) => spec.mode === m && (!v || spec.val === v) ? { style: "primary" } : {};
+
+  const rows = [
+    [
+      { text: "Цей тиждень", callback_data: `${prefix}:w:${curMon}${doneSuf}`, ...isAct("w", curMon) },
+      { text: "Минулий", callback_data: `${prefix}:w:${prevMon}${doneSuf}`, ...isAct("w", prevMon) },
+      { text: "Увесь період", callback_data: `${prefix}:all:0${doneSuf}`, ...isAct("all") },
+    ],
+  ];
+
+  const months = availMonthsOf(g).slice(-4);
+  if (months.length) {
+    rows.push(months.map((ym) => {
+      const mIdx = Math.max(0, Math.min(11, (+ym.slice(5, 7) || 1) - 1));
+      return { text: MONTHS[mIdx], callback_data: `${prefix}:m:${ym}${doneSuf}`, ...isAct("m", ym) };
+    }));
+  }
+
+  if (res?.hasFuture || spec.onlyDone) {
+    const toggleSuf = spec.onlyDone ? "" : ":1";
+    rows.push([{
+      text: spec.onlyDone ? "📅 Показати з майбутніми" : `✅ Лише проведені до ${ddmm(todayIso)}`,
+      callback_data: `${prefix}:${spec.mode}:${spec.val || "0"}${toggleSuf}`,
+    }]);
+  }
+
+  const navMon = spec.mode === "w" ? spec.val : curMon;
+  const backCb = prefix === "cnt" ? `w:${navMon}` : `whw:${g.slug}:${navMon}`;
+  const url = siteLink(env, g).replace(/#.*$/, "") + "#count";
+  rows.push([{ text: "🗓 Тиждень", callback_data: backCb }, { text: "🌐 На сайті", url }]);
+  return { inline_keyboard: rows };
+}
+
+function parseCountCb(data, isTeacherPrefix) {
+  const parts = data.split(":");
+  // cnt:<mode>:<val>[:1]  OR  cntt:<slug>:<mode>:<val>[:1]
+  const slug = isTeacherPrefix ? parts[1] : null;
+  const off = isTeacherPrefix ? 2 : 1;
+  const mode = parts[off] || "all";
+  const val = parts[off + 1] || "0";
+  const onlyDone = parts[off + 2] === "1";
+  return { slug, mode, val, onlyDone };
 }
 
 async function getConsultSubs(env, chatId) {
@@ -798,7 +1073,8 @@ function weekKb(env, g, monday, today = kyivISO()) {
   return { inline_keyboard: [
     weekChips(monday, null, today),
     [{ text: "◀️ Попередній", callback_data: "w:" + addDays(monday, -7) }, { text: "Наступний ▶️", callback_data: "w:" + addDays(monday, 7) }],
-    [{ text: "📅 Сьогодні", callback_data: "d:" + today }, { text: "📝 Відпрац.", callback_data: "co:today" }, { text: "🌐 Сайт", url: siteLink(env, g) }],
+    [{ text: "📊 Підрахунок пар", callback_data: "cnt:w:" + monday }, { text: "📅 Сьогодні", callback_data: "d:" + today }],
+    [{ text: "📝 Відпрац.", callback_data: "co:today" }, { text: "🌐 Сайт", url: siteLink(env, g) }],
   ] };
 }
 const backKb = (env, g) => ({ inline_keyboard: [
@@ -858,6 +1134,7 @@ function keyFromText(t) {
   t = t.toLowerCase().replace(/@\w+/, "").trim();
   if (t.startsWith("/start")) return "start";
   if (t.startsWith("/help") || t.includes("допомог")) return "help";
+  if (t.startsWith("/count") || t.startsWith("/calc") || t.startsWith("/pary") || t.startsWith("/pars") || t.includes("підрахунок пар") || t.includes("порахувати пар") || t.includes("скільки пар")) return "count";
   if (t.startsWith("/find") || t.startsWith("/where") || t.includes("де викладач") || t.includes("знайти викладач") || /^(?:де|знайти)\s+(?:зараз\s+)?\S{2,}/i.test(t)) return "find";
   if (t.startsWith("/teacher") || t.startsWith("/vykladach") || t.includes("викладач")) return "teacher";
   if (t.startsWith("/group") || t.startsWith("/grupa") || t === "група" || t.includes("змінити групу")) return "group";
@@ -1160,6 +1437,22 @@ async function onUpdate(env, upd) {
       await ensureMenu(env, chatId, user);
       return;
     }
+    if (d.startsWith("cntt:") || d.startsWith("cnt:")) {
+      await tg(env, "answerCallbackQuery", { callback_query_id: cb.id });
+      const isTgt = d.startsWith("cntt:");
+      const parsed = parseCountCb(d, isTgt);
+      const targetDoc = isTgt
+        ? (findTarget(index, parsed.slug) ? await groupJSON(env, site, parsed.slug).catch(() => null) : null)
+        : await groupData(user).catch(() => null);
+      if (!targetDoc) return edit(env, cb.message, isTgt ? "⚠️ Не вдалося завантажити розклад." : "Спершу обери групу або викладача 👇", isTgt ? whereTeachersKb(index, 0) : coursesKb(index));
+      const spec = resolveCountSpec(targetDoc, parsed.mode, parsed.val, parsed.onlyDone);
+      const sg = isTgt ? 0 : (user?.sg || 0);
+      const prefix = isTgt ? `cntt:${targetDoc.slug}` : "cnt";
+      const [ct, res] = fmtCount(targetDoc, spec, sg);
+      await edit(env, cb.message, ct, countKb(env, targetDoc, spec, res, prefix));
+      await ensureMenu(env, chatId, user);
+      return;
+    }
     if (d === "wh:menu") {
       await tg(env, "answerCallbackQuery", { callback_query_id: cb.id });
       const g = await groupData(user).catch(() => null);
@@ -1262,6 +1555,54 @@ async function onUpdate(env, upd) {
     const [users, csCount] = await Promise.all([listUsers(env), countConsultSubs(env)]);
     const [stText, stKb] = statsView(site, users, csCount, hb, "main");
     return send(env, chatId, stText, stKb);
+  }
+  if (key === "count") {
+    let rawArg = /^\/\S+/.test(text)
+      ? text.replace(/^\/\S+\s*/, "").trim()
+      : text.replace(/^.*?(?:підрахунок\s+пар|порахувати\s+пар[иі]?|скільки\s+пар)\s*(?:у|для|за)?\s*/i, "").trim();
+    const parsedRange = parseDateRange(rawArg);
+    const targetQ = (parsedRange ? rawArg.replace(parsedRange.matchedText, " ") : rawArg).replace(/[?!.,]+$/g, "").replace(/\s+/g, " ").trim();
+
+    let targetDoc = null;
+    let isExternal = false;
+    if (targetQ) {
+      const cons = await loadConsultations(env, site);
+      const direct = findTarget(index, targetQ);
+      if (direct) {
+        targetDoc = await groupJSON(env, site, direct.slug).catch(() => null);
+        isExternal = true;
+      } else {
+        const tMatches = searchTeachers(index, targetQ, cons.items || []);
+        if (tMatches.length === 1) {
+          targetDoc = await groupJSON(env, site, tMatches[0].slug).catch(() => null);
+          isExternal = true;
+        } else if (tMatches.length > 1) {
+          const shown = tMatches.slice(0, 8);
+          const defVal = parsedRange ? parsedRange.val : kyivISO().slice(0, 7);
+          const defMode = parsedRange ? parsedRange.mode : "m";
+          await send(env, chatId, `📊 Для кого порахувати пари («${esc(targetQ)}»)?`, {
+            inline_keyboard: shown.map((m) => [{ text: m.name, callback_data: `cntt:${m.slug}:${defMode}:${defVal}` }]),
+          });
+          return ensureMenu(env, chatId, user);
+        } else {
+          await send(env, chatId, `🤔 Не знайшов викладача чи групу «${esc(targetQ)}».\nСпробуй, наприклад: <code>/count Гнідаш</code> або <code>/count 01.11-30.11</code>`);
+          return ensureMenu(env, chatId, user);
+        }
+      }
+    } else {
+      targetDoc = await groupData(user).catch(() => null);
+    }
+
+    if (!targetDoc) return send(env, chatId, "Спершу обери групу або викладача 👇 (або напиши <code>/count Гнідаш</code>)", coursesKb(index));
+    const def = defaultCountMode(targetDoc);
+    const spec = parsedRange
+      ? { mode: parsedRange.mode, val: parsedRange.val, fromIso: parsedRange.fromIso, toIso: parsedRange.toIso, label: parsedRange.label, onlyDone: false }
+      : resolveCountSpec(targetDoc, def.mode, def.val, false);
+    const sg = isExternal ? 0 : (user?.sg || 0);
+    const prefix = isExternal ? `cntt:${targetDoc.slug}` : "cnt";
+    const [ct, res] = fmtCount(targetDoc, spec, sg);
+    await send(env, chatId, ct, countKb(env, targetDoc, spec, res, prefix));
+    return ensureMenu(env, chatId, user);
   }
   if (key === "find") {
     const q = extractFindQuery(text).replace(/[?!]+$/g, "").trim();

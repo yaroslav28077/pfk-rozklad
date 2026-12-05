@@ -428,6 +428,32 @@ html[data-theme="dark"] .chip.pr { background: #312B5B; color: #E2DCF9; }
 .install-steps { margin: 8px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; font-size: .9rem; font-weight: 600; }
 .install-steps li::marker { font-weight: 800; color: var(--primary); }
 
+.week-summary {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+  margin: 10px 0 4px; padding: 10px 12px;
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  box-shadow: var(--shadow); font-size: .88rem; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+.count-grid {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0;
+}
+.count-stat {
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 12px 8px; text-align: center; box-shadow: var(--shadow);
+}
+.count-stat b { display: block; font-size: 1.35rem; font-weight: 800; color: var(--primary); line-height: 1.15; font-variant-numeric: tabular-nums; }
+.count-stat small { display: block; margin-top: 3px; color: var(--muted); font-size: .76rem; font-weight: 700; }
+.count-toggle { margin: 8px 0; }
+.count-subj {
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 12px 14px; box-shadow: var(--shadow);
+}
+.count-subj-top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.count-subj-top b { font-size: .96rem; font-weight: 800; line-height: 1.3; }
+.count-subj-top span { flex: none; font-size: .86rem; font-weight: 800; color: var(--primary); font-variant-numeric: tabular-nums; }
+.count-groups { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.where-chip.active { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+
 /* нижня навігація: фірмова тема коледжу без кислотності в темній темі */
 .tabbar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;

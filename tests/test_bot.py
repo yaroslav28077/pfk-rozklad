@@ -822,3 +822,7 @@ def test_similar_surnames_lev2_date_fix_resolution_and_consult_ics(w):
     ics_noha = (bot.DOCS / "ics" / "t-noha-p-p.ics").read_text(encoding="utf-8")
     assert "Консультація (відпрацювання)" in ics_noha
     assert (bot.DOCS / "data" / "consultations.json").exists()
+
+
+def test_keep_days_semester_history():
+    assert bot.KEEP_DAYS >= 180

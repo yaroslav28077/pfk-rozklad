@@ -1,6 +1,7 @@
 /* Розклад ПФК — клієнтська частина. Дані: data/index.json + data/consultations.json + data/g|t/<slug>.json. */
 const DAYS = ["Неділя", "Понеділок", "Вівторок", "Середа", "Четвер", "П'ятниця", "Субота"];
 const SHORT = ["Нд", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
+const MONTHS = ["Січень", "Лютий", "Березень", "Квітень", "Травень", "Червень", "Липень", "Серпень", "Вересень", "Жовтень", "Листопад", "Грудень"];
 var SITE = null;       // дані обраної групи або викладача
 var INDEX = null;      // список курсів, груп і викладачів
 var CONSULT = null;    // графік консультацій (відпрацювань)
@@ -18,6 +19,10 @@ var WHERE_ERR = "";
 var TEACHER_CACHE = {};
 var INSTALL_OPEN = false;
 var INSTALL_OS = typeof navigator !== "undefined" && /iphone|ipad|ipod/i.test(navigator.userAgent || "") ? "ios" : "android";
+var COUNT_MODE = "month";   // "week" | "month" | "all"
+var COUNT_VAL = "";
+var COUNT_DONE = false;
+var COUNT_COPIED = false;
 if (TAB === "tomorrow") { TAB = "today"; DAY_MODE = "tomorrow"; }
 const isTeacher = () => !!(SITE && SITE.kind === "teacher");
 
@@ -701,6 +706,173 @@ function installGuideHTML() {
   </div>`;
 }
 
+/* ---------- підрахунок пар ---------- */
+function availMonths() {
+  const set = new Set();
+  for (const iso of Object.keys((SITE && SITE.days) || {})) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) set.add(iso.slice(0, 7));
+  }
+  return [...set].sort();
+}
+function computePairStats(site, fromIso, toIso, onlyDone) {
+  const isT = !!(site && site.kind === "teacher");
+  const today = kyivNow().iso;
+  const dates = Object.keys((site && site.days) || {}).filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k) && (!fromIso || k >= fromIso) && (!toIso || k <= toIso)).sort();
+  let totalPairs = 0, conductedPairs = 0, lk = 0, pr = 0, changedCount = 0, cancelledCount = 0, hasFuture = false;
+  const subjMap = new Map();
+  const grpLabel = (it) => {
+    if (Array.isArray(it.groups) && it.groups.length === 1) return it.groups[0];
+    if (Array.isArray(it.groups) && it.groups.length === 2) return it.groups.join(", ");
+    if ((Array.isArray(it.groups) && it.groups.length > 2) || it.stream) return "потік";
+    return it.group_label || "інше";
+  };
+  for (const iso of dates) {
+    const raw = site.days[iso]?.items || [];
+    const liveAll = raw.filter((x) => !x.cancelled);
+    if (iso > today && liveAll.length) hasFuture = true;
+    if (onlyDone && iso > today) continue;
+    cancelledCount += raw.length - liveAll.length;
+    if (!liveAll.length) continue;
+    if (isT) {
+      totalPairs += liveAll.length;
+      if (iso <= today) conductedPairs += liveAll.length;
+      for (const it of liveAll) {
+        if (it.type === "Лк") lk++;
+        else if (it.type === "Пр") pr++;
+        if (it.changed) changedCount++;
+        const sName = it.subject || "Без назви";
+        let ent = subjMap.get(sName);
+        if (!ent) { ent = { subject: sName, count: 0, groups: new Map() }; subjMap.set(sName, ent); }
+        ent.count++;
+        const gl = grpLabel(it);
+        ent.groups.set(gl, (ent.groups.get(gl) || 0) + 1);
+      }
+    } else {
+      const dp = new Set(liveAll.map((x) => x.pair)).size;
+      totalPairs += dp;
+      if (iso <= today) conductedPairs += dp;
+      const seen = new Set();
+      for (const it of liveAll) {
+        const sName = it.subject || "Без назви";
+        const k = `${it.pair}\0${sName}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        if (it.type === "Лк") lk++;
+        else if (it.type === "Пр") pr++;
+        if (it.changed) changedCount++;
+        let ent = subjMap.get(sName);
+        if (!ent) { ent = { subject: sName, count: 0, groups: new Map() }; subjMap.set(sName, ent); }
+        ent.count++;
+      }
+    }
+  }
+  const subjects = [...subjMap.values()]
+    .map((s) => ({ ...s, groups: [...s.groups.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "uk")) }))
+    .sort((a, b) => b.count - a.count || a.subject.localeCompare(b.subject, "uk"));
+  return { totalPairs, conductedPairs, lk, pr, changedCount, cancelledCount, daysCount: dates.length, hasFuture, subjects };
+}
+function buildPlainCountReport(site, label, stats) {
+  const who = site.kind === "teacher" ? site.teacher : site.group;
+  const lines = [
+    `Підрахунок пар · ${who}`,
+    `Період: ${label}${COUNT_DONE ? " (лише проведені)" : ""}`,
+    `Усього: ${stats.totalPairs} ${pluralPairs(stats.totalPairs)} (${stats.totalPairs * 2} год)`,
+  ];
+  for (const s of stats.subjects) {
+    const gr = site.kind === "teacher" && s.groups.length ? ` (${s.groups.map(([gn, c]) => `${gn}: ${c}`).join(", ")})` : "";
+    lines.push(`- ${s.subject}: ${s.count} ${pluralPairs(s.count)} (${s.count * 2} год)${gr}`);
+  }
+  return lines.join("\n");
+}
+function countHTML() {
+  const today = kyivNow().iso;
+  const { startMon, weeks } = availWeeks(today);
+  const months = availMonths();
+  const curMonth = today.slice(0, 7);
+  if (COUNT_MODE === "week") {
+    if (!COUNT_VAL || !weeks.includes(COUNT_VAL)) COUNT_VAL = WEEK_MON && weeks.includes(WEEK_MON) ? WEEK_MON : startMon;
+  } else if (COUNT_MODE === "month") {
+    if (!COUNT_VAL || !months.includes(COUNT_VAL)) COUNT_VAL = months.includes(curMonth) ? curMonth : (months[months.length - 1] || curMonth);
+  }
+  let fromIso = "", toIso = "", label = "";
+  if (COUNT_MODE === "week") {
+    fromIso = COUNT_VAL;
+    toIso = addDays(COUNT_VAL, 5);
+    label = `Тиждень ${ddmm(fromIso)}–${ddmm(addDays(fromIso, 4))}`;
+  } else if (COUNT_MODE === "month") {
+    fromIso = `${COUNT_VAL}-01`;
+    toIso = `${COUNT_VAL}-31`;
+    const mIdx = Math.max(0, Math.min(11, (+COUNT_VAL.slice(5, 7) || 1) - 1));
+    label = `${MONTHS[mIdx]} ${COUNT_VAL.slice(0, 4)}`;
+  } else {
+    const dates = Object.keys(SITE.days || {}).filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k)).sort();
+    fromIso = dates[0] || "";
+    toIso = dates[dates.length - 1] || "";
+    label = dates.length ? `Увесь період (${ddmm(fromIso)}–${ddmm(toIso)})` : "Увесь період";
+  }
+  const stats = computePairStats(SITE, fromIso, toIso, COUNT_DONE);
+  const who = isTeacher() ? SITE.teacher : SITE.group;
+
+  const seg = `<div class="seg seg-3" role="tablist" aria-label="Період підрахунку">
+    <button type="button" role="tab" aria-selected="${COUNT_MODE === "week"}" data-cntmode="week" class="${COUNT_MODE === "week" ? "active" : ""}">Тиждень</button>
+    <button type="button" role="tab" aria-selected="${COUNT_MODE === "month"}" data-cntmode="month" class="${COUNT_MODE === "month" ? "active" : ""}">Місяць</button>
+    <button type="button" role="tab" aria-selected="${COUNT_MODE === "all"}" data-cntmode="all" class="${COUNT_MODE === "all" ? "active" : ""}">Увесь період</button>
+  </div>`;
+
+  let picker = "";
+  if (COUNT_MODE === "week") {
+    const wi = weeks.indexOf(COUNT_VAL);
+    picker = `<div class="week-nav" style="margin:4px 0 10px">
+      <div class="week-capsule">
+        <button type="button" class="cap-btn" data-cntwstep="-1" ${wi <= 0 ? "disabled" : ""} aria-label="Попередній тиждень">‹</button>
+        <span class="week-range">${ddmm(COUNT_VAL)}–${ddmm(addDays(COUNT_VAL, 4))}</span>
+        <button type="button" class="cap-btn" data-cntwstep="1" ${wi >= weeks.length - 1 ? "disabled" : ""} aria-label="Наступний тиждень">›</button>
+      </div>
+    </div>`;
+  } else if (COUNT_MODE === "month" && months.length) {
+    picker = `<div class="where-chips">${months.map((ym) => {
+      const mIdx = Math.max(0, Math.min(11, (+ym.slice(5, 7) || 1) - 1));
+      return `<button type="button" class="where-chip ${ym === COUNT_VAL ? "active" : ""}" data-cntmonth="${esc(ym)}">${MONTHS[mIdx]}</button>`;
+    }).join("")}</div>`;
+  }
+
+  const doneToggle = (stats.hasFuture || COUNT_DONE)
+    ? `<div class="count-toggle"><button type="button" class="where-btn" id="cnt-done-toggle">${COUNT_DONE ? "📅 Показати з майбутніми" : `✅ Лише проведені до ${ddmm(today)}`}</button></div>`
+    : "";
+
+  const grid = `<div class="count-grid">
+    <div class="count-stat"><b>${stats.totalPairs}</b><small>${pluralPairs(stats.totalPairs)}</small></div>
+    <div class="count-stat"><b>${stats.totalPairs * 2}</b><small>академ. год</small></div>
+    <div class="count-stat"><b>${stats.pr} / ${stats.lk}</b><small>Пр / Лк</small></div>
+  </div>`;
+
+  const metaParts = [];
+  if (!COUNT_DONE && stats.hasFuture && stats.conductedPairs !== stats.totalPairs) {
+    metaParts.push(`Вже проведено до ${ddmm(today)}: <b>${stats.conductedPairs} ${pluralPairs(stats.conductedPairs)}</b> (${stats.conductedPairs * 2} год)`);
+  }
+  if (stats.changedCount) metaParts.push(`замін: ${stats.changedCount}`);
+  if (stats.cancelledCount) metaParts.push(`скасовано: ${stats.cancelledCount}`);
+  const metaLine = metaParts.length ? `<p class="muted" style="margin:4px 2px 10px">${metaParts.join(" · ")}</p>` : "";
+
+  const subjList = stats.subjects.length
+    ? `<div class="section-title"><h2>${isTeacher() ? "За предметами та групами" : "За предметами"}</h2><span>${stats.subjects.length}</span></div>
+       <div class="list">${stats.subjects.map((s) => `<div class="count-subj fade">
+         <div class="count-subj-top"><b>${esc(s.subject)}</b><span>${s.count} ${pluralPairs(s.count)} · ${s.count * 2} год</span></div>
+         ${isTeacher() && s.groups.length ? `<div class="count-groups">${s.groups.map(([gn, c]) => `<span class="chip">${esc(gn)}: ${c}</span>`).join("")}</div>` : ""}
+       </div>`).join("")}</div>`
+    : `<div class="empty">${svg("chart")}На цей період проведених пар немає.</div>`;
+
+  const actions = `<div class="where-actions">
+    <button type="button" class="where-btn primary" id="count-copy">${COUNT_COPIED ? "✓ Скопійовано" : "📋 Скопіювати звіт"}</button>
+    <button type="button" class="where-btn" id="count-to-week">🗓 До тижня</button>
+  </div>`;
+
+  window.__LAST_COUNT_REPORT = buildPlainCountReport(SITE, label, stats);
+  return `<div class="section-title"><h2>Підрахунок пар</h2><span>${esc(who)}</span></div>`
+    + seg + picker + `<div class="section-title"><h2>${esc(label)}</h2></div>`
+    + doneToggle + grid + metaLine + subjList + actions;
+}
+
 function renderTabsState() {
   document.querySelectorAll(".tabbar button").forEach((b) => {
     const active = b.dataset.tab === TAB;
@@ -760,6 +932,10 @@ function render() {
     if (!WEEK_SEL || !week.includes(WEEK_SEL)) WEEK_SEL = week.includes(today) ? today : week[0];
     const wd = findDay(WEEK_SEL);
     const nP = new Set(live(wd).map((x) => x.pair)).size;
+    const weekTotal = [0, 1, 2, 3, 4, 5].reduce((acc, i) => {
+      const L = live(findDay(addDays(WEEK_MON, i)));
+      return acc + (isTeacher() ? L.length : new Set(L.map((x) => x.pair)).size);
+    }, 0);
     const pdfLnk = wd.url ? ` · <a href="${esc(wd.url)}" target="_blank" rel="noopener">PDF ↗</a>` : "";
     v.innerHTML = `<div class="section-title"><h2>Тиждень</h2>
       <div class="week-nav">
@@ -771,6 +947,7 @@ function render() {
         </div>
       </div></div>
       <div class="days" role="tablist" aria-label="Дні тижня">${week.map((iso) => `<button type="button" role="tab" aria-selected="${iso === WEEK_SEL}" tabindex="${iso === WEEK_SEL ? 0 : -1}" aria-label="${DAYS[dow(iso)]}, ${ddmm(iso)}" data-day="${iso}" class="${iso === WEEK_SEL ? "active" : ""} ${iso === today ? "today" : ""}">${SHORT[dow(iso)]}<small>${ddmm(iso)}</small></button>`).join("")}</div>
+      <div class="week-summary"><span>Разом за тиждень: <b>${weekTotal} ${pluralPairs(weekTotal)}</b> (${weekTotal * 2} год)</span><button type="button" class="nav-pill" id="week-count-btn">📊 Підрахунок пар</button></div>
       <div class="section-title"><h2>${DAYS[dow(WEEK_SEL)]}</h2><span>${nP} ${pluralPairs(nP)}${pdfLnk}</span></div>` + dayListHTML(wd, WEEK_SEL === today) + teacherConsultCardHTML();
     v.querySelectorAll?.("[data-day]").forEach((b) => b.addEventListener("click", () => { WEEK_SEL = b.dataset.day; render(); }));
     v.querySelectorAll?.("[data-wstep]").forEach((b) => b.addEventListener("click", () => {
@@ -784,6 +961,8 @@ function render() {
     }));
     const jbtn = v.querySelector?.("[data-wjump]");
     if (jbtn) jbtn.addEventListener("click", () => { WEEK_MON = jbtn.dataset.wjump; WEEK_SEL = null; render(); });
+    const wcBtn = $("#week-count-btn");
+    if (wcBtn) wcBtn.addEventListener("click", () => { COUNT_MODE = "week"; COUNT_VAL = WEEK_MON; COUNT_COPIED = false; TAB = "count"; history.replaceState(null, "", location.pathname + location.search + "#count"); render(); window.scrollTo({ top: 0, behavior: "smooth" }); });
     wireConsultHints(v);
   } else if (TAB === "consult") {
     v.innerHTML = consultHTML();
@@ -815,6 +994,35 @@ function render() {
           <div class="body"><b>${headTxt}</b><span>${subTxt}</span></div></div>`;
       }).join("")}</div>` : `<div class="empty">${svg("check")}Замін немає</div>`) +
       `<p class="muted" style="margin:12px 2px">Минулі заміни показуються блідими ще тиждень.</p>`;
+  } else if (TAB === "count") {
+    v.innerHTML = countHTML();
+    v.querySelectorAll?.("[data-cntmode]").forEach((b) => b.addEventListener("click", () => {
+      COUNT_MODE = b.dataset.cntmode;
+      COUNT_VAL = "";
+      COUNT_COPIED = false;
+      render();
+    }));
+    v.querySelectorAll?.("[data-cntwstep]").forEach((b) => b.addEventListener("click", () => {
+      const { weeks } = availWeeks(today);
+      const nextIdx = weeks.indexOf(COUNT_VAL) + (+b.dataset.cntwstep);
+      if (nextIdx >= 0 && nextIdx < weeks.length) { COUNT_VAL = weeks[nextIdx]; COUNT_COPIED = false; render(); }
+    }));
+    v.querySelectorAll?.("[data-cntmonth]").forEach((b) => b.addEventListener("click", () => {
+      COUNT_VAL = b.dataset.cntmonth;
+      COUNT_COPIED = false;
+      render();
+    }));
+    $("#cnt-done-toggle")?.addEventListener("click", () => { COUNT_DONE = !COUNT_DONE; COUNT_COPIED = false; render(); });
+    $("#count-to-week")?.addEventListener("click", () => {
+      if (COUNT_MODE === "week" && COUNT_VAL) { WEEK_MON = COUNT_VAL; WEEK_SEL = null; }
+      TAB = "week";
+      history.replaceState(null, "", location.pathname + location.search + "#week");
+      render();
+    });
+    $("#count-copy")?.addEventListener("click", async () => {
+      try { await navigator.clipboard?.writeText(window.__LAST_COUNT_REPORT || ""); COUNT_COPIED = true; render(); } catch {}
+    });
+    return;
   } else if (TAB === "where") {
     v.innerHTML = whereHTML();
     const wq = $("#where-q");
@@ -859,6 +1067,7 @@ function render() {
     v.innerHTML = `<div class="section-title"><h2>Ще</h2></div>
       <div class="card">
         <a class="link-row" href="#where" id="open-where">${svg("search")}<div>Де знайти викладача зараз<small>Аудиторія, пара чи консультація наживо</small></div></a>
+        <a class="link-row" href="#count" id="open-count">${svg("chart")}<div>Підрахунок пар<small>Тиждень, місяць, предмети та групи</small></div></a>
         <a class="link-row" href="#pick" id="change-group">${svg("users")}<div>${isTeacher() ? "Змінити викладача або групу" : "Змінити групу"}<small>Зараз: ${nowLabel}</small></div></a>
         <a class="link-row" href="#theme" id="theme-cycle">${svg(resolvedTheme() === "dark" ? "sun" : "moon")}<div>Тема оформлення<small>${esc(tLabel)} · натисни, щоб змінити</small></div></a>
         ${INDEX.bot ? `<a class="link-row" href="https://t.me/${esc(INDEX.bot)}?start=${esc(SITE.slug)}" target="_blank" rel="noopener">${svg("bot")}<div>Telegram-бот<small>${botDesc}</small></div></a>` : ""}
@@ -871,6 +1080,7 @@ function render() {
       <div class="section-title"><h2>PDF на сайті коледжу</h2></div>
       <div class="card">${pdfs.map((p) => `<a class="link-row" href="${esc(p.url)}" target="_blank" rel="noopener">${svg("file")}<div>${esc(p.title)}</div></a>`).join("") || '<p class="muted">Немає</p>'}</div>`;
     $("#open-where")?.addEventListener("click", (e) => { e.preventDefault(); TAB = "where"; history.replaceState(null, "", location.pathname + location.search + "#where"); render(); window.scrollTo({ top: 0, behavior: "smooth" }); });
+    $("#open-count")?.addEventListener("click", (e) => { e.preventDefault(); COUNT_COPIED = false; TAB = "count"; history.replaceState(null, "", location.pathname + location.search + "#count"); render(); window.scrollTo({ top: 0, behavior: "smooth" }); });
     $("#change-group").addEventListener("click", (e) => { e.preventDefault(); PICK_MODE = isTeacher() ? "teacher" : "student"; TAB = "pick"; render(); });
     v.querySelectorAll?.("[data-ios]").forEach((b) => b.addEventListener("click", () => { INSTALL_OS = b.dataset.ios; render(); }));
     $("#install-now")?.addEventListener("click", async () => { if (deferredPrompt) { deferredPrompt.prompt(); await deferredPrompt.userChoice; deferredPrompt = null; render(); } });
@@ -1045,6 +1255,8 @@ async function selectGroup(name) {
   }
   WEEK_MON = null;
   WEEK_SEL = null;
+  COUNT_VAL = "";
+  COUNT_COPIED = false;
   localStorage.setItem("group", isT ? g.slug : g.name);
   const u = new URL(location.href);
   if (isT) { u.searchParams.delete("g"); u.searchParams.set("t", SITE.teacher); }
@@ -1125,7 +1337,7 @@ async function init() {
       window.scrollTo({ top: 0, behavior: "smooth" });
     });
   }
-  if (!["today", "week", "consult", "changes", "more", "where"].includes(TAB)) TAB = "today";
+  if (!["today", "week", "consult", "changes", "more", "where", "count"].includes(TAB)) TAB = "today";
   const qs = new URLSearchParams(location.search);
   const themeParam = qs.get("theme");
   applyTheme(["light", "dark"].includes(themeParam) ? themeParam : currentThemeMode());

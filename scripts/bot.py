@@ -56,7 +56,7 @@ UA = {"User-Agent": "Mozilla/5.0 (pfk-rozklad bot; +https://github.com)"}
 SHORTD = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Нд"]
 DAYN = ["Понеділок", "Вівторок", "Середа", "Четвер", "П'ятниця", "Субота", "Неділя"]
 NUM = "1️⃣ 2️⃣ 3️⃣ 4️⃣ 5️⃣ 6️⃣ 7️⃣ 8️⃣".split()
-KEEP_DAYS = 21  # скільки днів тримати старі PDF після завершення їхнього періоду
+KEEP_DAYS = 180  # скільки днів тримати старі PDF після завершення їхнього періоду
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 ADMINS = [c.strip() for c in os.environ.get("TELEGRAM_CHAT_ID", "").split(",") if c.strip()]
 SITE = (os.environ.get("SITE_URL") or CFG.get("site_url") or "").rstrip("/") + "/"
@@ -1633,6 +1633,7 @@ def setup_bot():
         {"command": "week", "description": "Розклад на тиждень"},
         {"command": "consult", "description": "Відпрацювання та консультації"},
         {"command": "find", "description": "Де знайти викладача зараз"},
+        {"command": "count", "description": "Підрахунок проведених пар"},
         {"command": "changes", "description": "Заміни"},
         {"command": "group", "description": "Обрати / змінити групу"},
         {"command": "teacher", "description": "Розклад викладача"},

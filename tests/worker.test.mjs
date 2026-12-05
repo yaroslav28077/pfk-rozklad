@@ -1215,3 +1215,193 @@ test("Mini App (docs/app.js): вкладка #where — пошук виклад�
   ctx.render();
   assert.ok(els.get("#view").innerHTML.includes("Працює офлайн") && els.get("#view").innerHTML.includes("Відкрити в браузері"));
 });
+
+
+test("воркер: /count та cnt:/cntt: — підрахунок пар викладача (потік, скасування, групи, діапазон, onlyDone) і групи з підгрупами без KV.list", async () => {
+  const env = mkEnv();
+  const idx = {
+    hash: "hc2",
+    updated: "2026-12-05T10:00:00+02:00",
+    courses: { 1: [{ name: "ПД-11", slug: "pd-11", room: "301" }, { name: "ПД-12", slug: "pd-12", room: "302" }, { name: "СОБ-11", slug: "sob-11", room: "202" }] },
+    teachers: [{ name: "Гнідаш К.І.", slug: "t-hnidash-k-i", courses: [1], subjects: ["Зарубіжна література", "Іноземна мова"] }],
+  };
+  const tHnidash = {
+    kind: "teacher", group: "Гнідаш К.І.", teacher: "Гнідаш К.І.", slug: "t-hnidash-k-i", courses: [1],
+    days: {
+      "2026-11-02": { items: [{ pair: 2, start: "09:30", end: "10:50", type: "Лк", subject: "Зарубіжна література", groups: ["СОБ-11", "ПД-11", "ПД-12"], group_label: "СОБ-11, ПД-11, ПД-12", room: "потік", stream: true }] },
+      "2026-11-03": { items: [
+        { pair: 1, start: "08:00", end: "09:20", type: "Пр", subject: "Іноземна мова", groups: ["ПД-11"], group_label: "ПД-11", room: "301" },
+        { pair: 2, start: "09:30", end: "10:50", type: "Пр", subject: "Іноземна мова", groups: ["ПД-12"], group_label: "ПД-12", room: "302", cancelled: true, cancel_note: "вікно" },
+      ] },
+      "2026-12-03": { items: [
+        { pair: 1, start: "08:00", end: "09:20", type: "Пр", subject: "Іноземна мова", groups: ["ПД-11"], group_label: "ПД-11", room: "301", changed: true },
+        { pair: 2, start: "09:30", end: "10:50", type: "Пр", subject: "Зарубіжна література", groups: ["ПД-12"], group_label: "ПД-12", room: "302" },
+      ] },
+      "2026-12-08": { items: [
+        { pair: 1, start: "08:00", end: "09:20", type: "Пр", subject: "Іноземна мова", groups: ["ПД-11"], group_label: "ПД-11", room: "301" },
+      ] },
+    },
+    changes: [],
+  };
+  const gPd11 = {
+    group: "ПД-11", course: 1, slug: "pd-11", room: "301", changes: [],
+    days: {
+      "2026-12-03": {
+        items: [
+          { pair: 1, start: "08:00", end: "09:20", type: "Пр", subject: "Іноземна мова", subgroup: 1, teacher: "Гнідаш К.І." },
+          { pair: 1, start: "08:00", end: "09:20", type: "Пр", subject: "Іноземна мова", subgroup: 2, teacher: "Окара О.А." },
+          { pair: 2, start: "09:30", end: "10:50", type: "Пр", subject: "Математика", teacher: "Харченко А.В." },
+        ],
+      },
+    },
+  };
+  await api(env, "/api/state/set", {
+    key: "site:bundle",
+    value: { hash: "hc2", updated: "2026-12-05T10:00:00+02:00", index: idx, consultations: { items: [], sources: [] }, groups: { "t-hnidash-k-i": tHnidash, "pd-11": gPd11 } },
+    ttl: 86400,
+  });
+  await env.USERS.put("u:901", "", { metadata: { g: "ПД-11", m: 1, e: 1, c: 1, w: 1, s: 0, sg: 0, mh: 6, eh: 18, mv: 3 } });
+  await env.USERS.put("u:902", "", { metadata: { g: "t-hnidash-k-i", m: 1, e: 1, c: 1, w: 1, s: 0, sg: 0, mh: 6, eh: 18, mv: 3 } });
+
+  const OrigDate = globalThis.Date;
+  const fakeNowMs = Date.parse("2026-12-05T12:00:00Z"); // Субота 05.12 14:00 Київ
+  globalThis.Date = class extends OrigDate {
+    constructor(...args) { super(...(args.length ? args : [fakeNowMs])); }
+    static now() { return fakeNowMs; }
+  };
+
+  const postMsg = async (chatId, text) => {
+    calls = [];
+    let done;
+    await worker.fetch(new Request("https://w.test/", {
+      method: "POST",
+      headers: { "X-Telegram-Bot-Api-Secret-Token": SECRET },
+      body: JSON.stringify({ message: { chat: { id: chatId, type: "private" }, text } }),
+    }), env, { waitUntil: (p) => (done = p) });
+    await done;
+    return tgSends().at(-1)?.body;
+  };
+  const postCb = async (chatId, data) => {
+    calls = [];
+    let done;
+    await worker.fetch(new Request("https://w.test/", {
+      method: "POST",
+      headers: { "X-Telegram-Bot-Api-Secret-Token": SECRET },
+      body: JSON.stringify({ callback_query: { id: "cb_" + data, from: { id: chatId }, message: { chat: { id: chatId }, message_id: 88, text: "x" }, data } }),
+    }), env, { waitUntil: (p) => (done = p) });
+    await done;
+    return calls.find((c) => c.url.endsWith("/editMessageText"))?.body;
+  };
+
+  try {
+    env.USERS.listCalls = 0;
+
+    // 1) Студент ПД-11 (sg = 0) → 1 пара з двома підгрупами не дублюється (разом 2 пари, 4 год)
+    const sCount = await postMsg(901, "/count");
+    assert.ok(sCount.text.includes("Усього: <b>2 пари</b> (4 год)"));
+    assert.ok(sCount.text.includes("<b>Іноземна мова</b> — 1 пара"));
+
+    // 2) Студент викликає /count Гнідаш листопад → потік = 1 пара, скасована не рахується, група студента НЕ змінюється
+    const gNov = await postMsg(901, "/count Гнідаш листопад");
+    assert.ok(gNov.text.includes("Гнідаш К.І.") && gNov.text.includes("Листопад 2026"));
+    assert.ok(gNov.text.includes("Усього: <b>2 пари</b> (4 год)"));
+    assert.ok(gNov.text.includes("Пр: 1 · Лк: 1 · скасовано: 1"));
+    assert.ok(gNov.text.includes("потік: 1") && gNov.text.includes("ПД-11: 1"));
+    assert.equal((await env.USERS.getWithMetadata("u:901")).metadata.g, "ПД-11");
+
+    // 3) Довільний діапазон /count Гнідаш 02.11-03.12 → 4 пари (до 03.12 включно)
+    const gRange = await postMsg(901, "/count Гнідаш 02.11-03.12");
+    assert.ok(gRange.text.includes("02.11–03.12") && gRange.text.includes("Усього: <b>4 пари</b> (8 год)"));
+
+    // 4) Викладач Гнідаш у грудні: 3 пари загалом, але до 05.12 проведено 2; перемикач :1 фільтрує на проведені
+    const tDec = await postMsg(902, "/count");
+    assert.ok(tDec.text.includes("Усього: <b>3 пари</b> (6 год)"));
+    assert.ok(tDec.text.includes("Вже проведено до 05.12: <b>2 пари</b> (4 год)"));
+    const tDone = await postCb(902, "cnt:m:2026-12:1");
+    assert.ok(tDone.text.includes("лише проведені до 05.12") && tDone.text.includes("Усього: <b>2 пари</b> (4 год)"));
+
+    // 5) Перегляд минулого тижня у fmtWeek показує підсумок тижня
+    const wNov = await postCb(902, "w:2026-11-02");
+    assert.ok(wNov.text.includes("Тиждень 02.11–06.11") && wNov.text.includes("Разом за тиждень: <b>2 пари</b> (4 год)"));
+    assert.ok(JSON.stringify(wNov.reply_markup).includes("cnt:w:2026-11-02"));
+
+    // 6) Захист від зайвих KV.list()
+    assert.equal(env.USERS.listCalls, 0);
+  } finally {
+    globalThis.Date = OrigDate;
+  }
+});
+
+test("Mini App (docs/app.js): вкладка #count та підсумок тижня (минулі тижні, лише проведені, розбивка по групах)", async () => {
+  const vm = await import("node:vm");
+  const { readFileSync } = await import("node:fs");
+  const appSrc = readFileSync(new URL("../docs/app.js", import.meta.url), "utf8");
+  const idx = {
+    hash: "v14", short: "ПФК НЮУ", bot: "pfkrozkladBot", source_page: "https://nlu.edu.ua/", updated: "2026-12-05T10:00",
+    courses: { 1: [{ name: "ПД-11", slug: "pd-11", room: "301" }] },
+    teachers: [{ name: "Гнідаш К.І.", slug: "t-hnidash-k-i", courses: [1], subjects: ["Іноземна мова", "Зарубіжна література"] }],
+    pdfs: [],
+  };
+  const tHni = {
+    kind: "teacher", group: "Гнідаш К.І.", teacher: "Гнідаш К.І.", slug: "t-hnidash-k-i", courses: [1],
+    days: {
+      "2026-11-02": { items: [{ pair: 1, start: "08:00", end: "09:20", type: "Лк", subject: "Зарубіжна література", groups: ["ПД-11", "ПД-12", "СОБ-11"], group_label: "1 курс", stream: true }] },
+      "2026-12-03": { items: [{ pair: 1, start: "08:00", end: "09:20", type: "Пр", subject: "Іноземна мова", groups: ["ПД-11"], group_label: "ПД-11" }] },
+      "2026-12-08": { items: [{ pair: 2, start: "09:30", end: "10:50", type: "Пр", subject: "Іноземна мова", groups: ["ПД-11"], group_label: "ПД-11" }] },
+    },
+    changes: [],
+  };
+
+  const fakeNowMs = Date.parse("2026-12-05T12:00:00Z"); // Субота 05.12
+  const FixedDate = class extends Date {
+    constructor(...args) { super(...(args.length ? args : [fakeNowMs])); }
+    static now() { return fakeNowMs; }
+  };
+  const els = new Map();
+  const mkEl = (id) => ({
+    id, innerHTML: "", textContent: "", href: "", hidden: false, dataset: {},
+    classList: { toggle() {} }, setAttribute() {}, addEventListener() {},
+    querySelectorAll: () => [], querySelector: () => null,
+  });
+  for (const id of ["#view", "#title", "#subtitle", "#ics", "#banner", "#changes-dot", "#checked", "#src", "#brand-btn", "#where-btn", "#cnt-done-toggle", "#count-to-week", "#count-copy", "#week-count-btn"]) els.set(id, mkEl(id));
+  const ctx = vm.createContext({
+    URL, URLSearchParams, Intl, Date: FixedDate, Set, Map, Promise, Math, Object, Array, String, Number, Boolean, RegExp, encodeURIComponent,
+    location: { href: "https://site.test/?t=Гнідаш#count", pathname: "/", search: "?t=Гнідаш", hash: "#count" },
+    history: { replaceState() {} },
+    localStorage: { _m: {}, getItem(k) { return this._m[k] || null; }, setItem(k, v) { this._m[k] = v; } },
+    navigator: {},
+    window: { addEventListener() {}, matchMedia: () => ({ matches: false }), scrollTo() {} },
+    document: { hidden: false, title: "", querySelector: (s) => els.get(s) || null, querySelectorAll: () => [], addEventListener() {} },
+    setInterval: () => 0,
+    fetch: async (url) => {
+      if (url.startsWith("data/index.json")) return { ok: true, json: async () => idx };
+      if (url.startsWith("data/consultations.json")) return { ok: true, json: async () => ({ items: [], sources: [] }) };
+      if (url.startsWith("data/t/t-hnidash-k-i.json")) return { ok: true, json: async () => tHni };
+      throw new Error("unexpected fetch: " + url);
+    },
+  });
+  vm.runInContext(appSrc, ctx);
+  await new Promise((r) => setTimeout(r, 25));
+
+  // Грудень 2026 за замовчуванням: 2 пари (4 год), проведено 1 (до 05.12)
+  const htmlDec = els.get("#view").innerHTML;
+  assert.ok(htmlDec.includes("Грудень 2026") && htmlDec.includes("<b>2</b><small>пари</small>") && htmlDec.includes("Вже проведено до 05.12: <b>1 пара</b>"));
+
+  // Перемикання на COUNT_DONE = true -> лише 1 пара
+  ctx.COUNT_DONE = true;
+  ctx.render();
+  assert.ok(els.get("#view").innerHTML.includes("<b>1</b><small>пара</small>"));
+
+  // Перемикання на Листопад 2026 -> потік 1 пара
+  ctx.COUNT_DONE = false;
+  ctx.COUNT_VAL = "2026-11";
+  ctx.render();
+  assert.ok(els.get("#view").innerHTML.includes("Листопад 2026") && els.get("#view").innerHTML.includes("потік: 1"));
+
+  // Вкладка Тиждень показує минулий тиждень 02.11–06.11 і підсумок
+  ctx.TAB = "week";
+  ctx.WEEK_MON = "2026-11-02";
+  ctx.WEEK_SEL = "2026-11-02";
+  ctx.render();
+  assert.ok(els.get("#view").innerHTML.includes("02.11–06.11") && els.get("#view").innerHTML.includes("Разом за тиждень: <b>1 пара</b> (2 год)"));
+});
