@@ -4,9 +4,9 @@
  "url": "https://nlu.edu.ua/wp-content/uploads/2026/12/rozklad-3-kurs-30_1.11-25.pdf",
  "kind": "schedule",
  "sha256": "6aa32c881694a1c53bf05d736a4e924e7861858985ece1996d1b8b179ffb862e",
- "parser": 4,
+ "parser": 5,
  "first_seen": "2026-12-07T07:15+02:00",
- "updated": "2026-12-07T07:15+02:00",
+ "updated": "2026-12-07T10:47+02:00",
  "data": {
   "from": "2026-11-30",
   "to": "2026-12-25",
