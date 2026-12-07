@@ -12,7 +12,7 @@ import pymupdf
 
 from pdfgrid import cells
 
-VERSION = 4
+VERSION = 5
 GROUP_RE = re.compile(r"[А-ЯІЇЄҐ]{1,5}-\d{2}[А-ЯІЇЄҐа-яіїєґ\-]*")
 TIME_RE = re.compile(r"(\d{1,2})[:.](\d{2})\s*[-–—]\s*(\d{1,2})[:.](\d{2})")
 DAYS = {"ПОНЕДІЛОК": 0, "ВІВТОРОК": 1, "СЕРЕДА": 2, "ЧЕТВЕР": 3, "П'ЯТНИЦЯ": 4, "СУБОТА": 5}
@@ -258,7 +258,9 @@ def find_doubts(items, lessons=None, period=None, inverted_period=None):
 
 
 def _alternatives(text):
-    parts = [p.strip() for p in re.split(r"\s+/\s+|\s/(?=\s*(?:Лк|Пр|Лаб|Сем)\b)", text) if p.strip()]
+    # Якщо в PDF пропустили "/" між датою однієї пари й маркером наступної («… 09.12 Пр. …» або «… (09.12) Пр. …»)
+    t = re.sub(rf"({DM}\s*\)?)\s+(?=(?:Лк|Пр|Лаб|Сем)(?:\.(?:\s|[А-ЯІЇЄҐ])|\s+[А-ЯІЇЄҐ]))", r"\1 / ", text)
+    parts = [p.strip() for p in re.split(r"\s+/\s+|\s/(?=\s*(?:Лк|Пр|Лаб|Сем)\b)", t) if p.strip()]
     return parts or [text]
 
 

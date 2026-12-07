@@ -159,6 +159,36 @@ def test_doubt_rules_distinguish_electives_from_real_conflicts():
     merged = bot.parse.parse_schedule(_mini_schedule("Лк. Право, Іванов І.І. Пр. Історія, Петров П.П."))
     assert len(merged["doubts"]) == 1 and merged["doubts"][0]["kind"] == "merged"
 
+    # 5) Пропущений "/" між датою однієї пари й маркером наступної («… 09.12 Пр. …») → розділяємо без сумнівів
+    split_parts = bot.parse._alternatives("Пр. Інформатика, Губанов А.Б. 09.12 Пр. Іноземна мова, Гнідаш К.І. 16.12")
+    assert split_parts == ["Пр. Інформатика, Губанов А.Б. 09.12", "Пр. Іноземна мова, Гнідаш К.І. 16.12"]
+    split_parens = bot.parse._alternatives("Пр. Інформатика, Губанов А.Б. (09.12) Пр. Іноземна мова, Гнідаш К.І. (16.12)")
+    assert split_parens == ["Пр. Інформатика, Губанов А.Б. (09.12)", "Пр. Іноземна мова, Гнідаш К.І. (16.12)"]
+    split_res = bot.parse.parse_schedule(_mini_schedule(
+        "Пр. Інформатика, Губанов А.Б. 16.11 Пр. Іноземна мова, Гнідаш К.І. 16.11"
+    ))
+    # На різні дати без конфлікту — без сумніву; тут перевіряємо на реальному кейсі з різними датами у періоді
+    assert len(split_res["items"]) == 2
+    assert {i["subject"] for i in split_res["items"]} == {"Інформатика", "Іноземна мова"}
+    assert {i["teacher"] for i in split_res["items"]} == {"Губанов А.Б.", "Гнідаш К.І."}
+    from pdf_fixtures import FONT, _table
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=500)
+    page.insert_font(fontname="dv", fontfile=FONT)
+    page.insert_text((40, 40), "РОЗКЛАД ЗАНЯТЬ 1 курсу з 30.11.2026 по 25.12.2026", fontname="dv", fontsize=10)
+    _table(page, [40, 70, 145, 580], [
+        (["№", "Час", "ПД-14"], set()),
+        (["", "", "ауд. 305"], set()),
+        (["СЕРЕДА"], {1, 2}),
+        (["4", "12:40-14:00", "Пр. Математика, Овсяник С.А. 02.12 /\nПр. Інформатика, Губанов А.Б. 09.12\nПр. Іноземна мова, Гнідаш К.І. 16.12 /\nПр. Правові засади запобігання корупції, Дикань А.І. 23.12"], set()),
+    ], top=60, h=95)
+    pd14 = bot.parse.parse_schedule(doc.tobytes())
+    assert pd14["doubts"] == []
+    by_date = {it["date"]: it for it in pd14["items"]}
+    assert by_date["2026-12-09"]["subject"] == "Інформатика" and by_date["2026-12-09"]["teacher"] == "Губанов А.Б."
+    assert by_date["2026-12-16"]["subject"] == "Іноземна мова" and by_date["2026-12-16"]["teacher"] == "Гнідаш К.І."
+
+
 
 def test_date_doubts_on_real_december_pdfs():
     dec3 = json.loads((GOLDEN / "rozklad-3-kurs-30.11-25.json").read_text(encoding="utf-8"))
