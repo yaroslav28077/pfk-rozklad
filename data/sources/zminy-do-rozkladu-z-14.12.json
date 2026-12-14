@@ -1,0 +1,57 @@
+{
+ "file": "zminy-do-rozkladu-z-14.12",
+ "title": "Зміни до розкладу з 14.12",
+ "url": "https://nlu.edu.ua/wp-content/uploads/2026/12/zminy-do-rozkladu-z-14.12.pdf",
+ "kind": "changes",
+ "sha256": "69fc009dd82dbd5b6ac32cd1188ebf538eb3db67c7be3108d7026d4b496d8816",
+ "parser": 5,
+ "first_seen": "2026-12-14T14:15+02:00",
+ "updated": "2026-12-14T14:15+02:00",
+ "data": [
+  {
+   "date": "2026-12-14",
+   "pair": 3,
+   "group": "СОБ-11",
+   "subject": "вікно",
+   "teacher": "",
+   "kind": "",
+   "room": ""
+  },
+  {
+   "date": "2026-12-15",
+   "pair": 5,
+   "group": "ПД-11",
+   "subject": "Математика",
+   "teacher": "Харченко А.В.",
+   "kind": "практичне",
+   "room": ""
+  },
+  {
+   "date": "2026-12-17",
+   "pair": 1,
+   "group": "СОІ-12",
+   "subject": "Математика",
+   "teacher": "Харченко А.В.",
+   "kind": "практичне",
+   "room": ""
+  },
+  {
+   "date": "2026-12-17",
+   "pair": 3,
+   "group": "СОБ-11",
+   "subject": "Математика",
+   "teacher": "Харченко А.В.",
+   "kind": "практичне",
+   "room": ""
+  },
+  {
+   "date": "2026-12-18",
+   "pair": 4,
+   "group": "ПД-13",
+   "subject": "Математика",
+   "teacher": "Харченко А.В.",
+   "kind": "практичне",
+   "room": ""
+  }
+ ]
+}
